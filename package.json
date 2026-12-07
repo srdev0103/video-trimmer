@@ -1,0 +1,131 @@
+{
+  "name": "video-trimmer",
+  "productName": "Video Trimmer",
+  "version": "1.0.0",
+  "description": "Trim and cut videos locally on Mac and Windows. Nothing is uploaded.",
+  "author": "Personal",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "postinstall": "node scripts/fetch-ffmpeg.js",
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "icon": "electron scripts/make-icon.js",
+    "dist": "./build.sh"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.local.videotrimmer",
+    "productName": "Video Trimmer",
+    "copyright": "Personal use",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "electronLanguages": [
+      "en",
+      "en-US",
+      "en_GB"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "12.0",
+      "extendInfo": {
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Video",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.movie",
+              "public.video",
+              "public.mpeg-4",
+              "com.apple.quicktime-movie",
+              "public.avi",
+              "org.matroska.mkv",
+              "org.webmproject.webm",
+              "public.mpeg-2-transport-stream",
+              "public.audio"
+            ]
+          }
+        ]
+      },
+      "extraResources": [
+        {
+          "from": "vendor/ffmpeg/darwin-${arch}",
+          "to": "ffmpeg"
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Video Trimmer",
+      "artifactName": "VideoTrimmer-${version}-${arch}.${ext}",
+      "contents": [
+        {
+          "x": 150,
+          "y": 190,
+          "type": "file"
+        },
+        {
+          "x": 390,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ],
+      "window": {
+        "width": 540,
+        "height": 380
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "vendor/ffmpeg/win32-${arch}",
+          "to": "ffmpeg"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Video Trimmer",
+      "uninstallDisplayName": "Video Trimmer",
+      "artifactName": "VideoTrimmer-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": true
+    }
+  }
+}

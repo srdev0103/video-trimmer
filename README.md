@@ -1,0 +1,113 @@
+# Video Trimmer
+
+Cut the start and end off a video, remove parts from the middle, check the
+result, and save it. **Everything happens on your computer. The video is never
+uploaded anywhere.** Works on Mac and Windows.
+
+## Install
+
+| | |
+|---|---|
+| **Mac with Apple Silicon** (M1, M2, M3, M4…) | Open `VideoTrimmer-1.0.0-AppleSilicon.dmg` and drag **Video Trimmer** to **Applications**. |
+| **Mac with an Intel chip** | Open `VideoTrimmer-1.0.0-Intel.dmg` and drag **Video Trimmer** to **Applications**. |
+| **Windows** (10 or 11, 64-bit) | Run `VideoTrimmer-Setup-1.0.0.exe`. If SmartScreen says *Windows protected your PC*, click **More info → Run anyway** (the installer isn't code-signed). |
+
+Not sure which Mac you have? Apple menu → **About This Mac**: it says *Chip: Apple M…* or *Processor: Intel…*.
+
+**First time on a Mac:** if the DMG was copied from another computer (AirDrop,
+USB stick, download), macOS may say the app *can't be opened because Apple
+cannot check it*. Click **Done**, then open **System Settings → Privacy &
+Security**, scroll down and click **Open Anyway**. You only have to do this once.
+
+The Windows installer installs for your user only (no administrator needed) and
+adds Start-menu and desktop shortcuts. Uninstall it from **Settings → Apps**.
+
+## How to cut a video
+
+1. **Open the video.** Drag it onto the window, click **Choose a video**, or
+   press ⌘O / Ctrl+O. On a Mac you can also right-click a video in Finder →
+   **Open With → Video Trimmer**.
+2. **Set the start and end.** Drag the yellow handles at the ends of the
+   timeline, or type exact times in **Start** and **End** (e.g. `1:23.5` or
+   `83.5`). You can also move the playhead and press **I** (start) or **O** (end).
+3. **Cut out a middle part (optional).** Move the playhead to where the unwanted
+   part starts and press **S** (Split). Move to where it ends and press **S**
+   again. Click the section in between and press **Delete**. It turns red and
+   striped. Do this as many times as you like; **⌘Z / Ctrl+Z** undoes.
+4. **Preview and export.** Press **Preview result** (or **P**) to watch only the
+   parts you keep. Then choose the export settings and click **Export video**.
+
+### Export settings
+
+- **Precise** (default) cuts on exactly the frames you chose and re-encodes the
+  video. Pick the format (MP4, MOV, MKV, WebM or MP3 audio only), the codec
+  (H.264 plays everywhere; H.265 makes smaller files and keeps iPhone HDR),
+  the quality and the size.
+- **Fast, lossless** copies the original without re-encoding: done in seconds
+  with no quality loss, but each cut moves to the nearest keyframe, so a part
+  can start up to a few seconds earlier than you set. The file keeps the
+  original format.
+
+HDR videos (such as from recent iPhones) are converted to normal colours when
+you export them as H.264, so they don't look grey on other screens.
+
+Files the built-in player can't show (AVI, WMV, FLV, old camera formats…) still
+work: the app makes a small preview copy first, and the export uses the
+original file at full quality.
+
+### Keyboard shortcuts
+
+| Key | Does |
+|---|---|
+| Space | Play / pause |
+| P | Preview the result (skips removed parts) |
+| ← → | One frame back / forward (Shift: one second) |
+| ↑ ↓ | Jump to the previous / next start, end or split |
+| I / O | Set start / end at the playhead |
+| S | Split at the playhead |
+| Delete | Remove or restore the section under the playhead |
+| + / − | Zoom the timeline (or ⌘/Ctrl + scroll) |
+| ⌘Z / Ctrl+Z | Undo (⇧⌘Z / Ctrl+Y redo) |
+| ⌘E / Ctrl+E | Export |
+
+Double-click a white split marker to remove it, or drag it to move it.
+
+## Building the installers
+
+Everything is built on a Mac, including the Windows installer:
+
+```sh
+./build.sh          # Mac (Intel + Apple Silicon) and Windows → dist/
+./build.sh mac      # only the Mac disk images
+./build.sh win      # only the Windows installer
+SKIP_TESTS=1 ./build.sh
+```
+
+Needs Node.js 20 or newer. The first build downloads Electron and ffmpeg
+(about 450 MB, kept in `.cache/` and `vendor/`); downloads resume if the
+connection drops. The version number is in `package.json`.
+
+To work on the app:
+
+```sh
+npm install         # also fetches ffmpeg for this computer into vendor/
+npm start           # run it
+npm test            # unit tests + real ffmpeg exports on generated clips
+```
+
+Set `VIDEO_TRIMMER_FFMPEG=/path/to/ffmpeg` to use a different ffmpeg.
+
+## How it's put together
+
+- `src/main/` — Electron main process: window and menus, `ffmpeg.js` (reading
+  files, thumbnails, preview copies, the export plans), `media-protocol.js`
+  (streams the open video to the player with seeking support; only files you
+  opened are served).
+- `src/renderer/` — the window: player, timeline, sidebar, export dialog.
+- `src/shared/` — the edit model (start/end, splits, removed sections), time
+  formatting and the export formats, used by both sides and by the tests.
+- `scripts/` — ffmpeg download and icon drawing.
+
+The bundled ffmpeg builds come from the
+[ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) project and are
+GPL-licensed; their licence files ship inside the app next to ffmpeg.

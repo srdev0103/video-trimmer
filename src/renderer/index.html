@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' media: blob:; connect-src 'self'">
+  <title>Video Trimmer</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body class="no-video">
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4.5" height="16" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.2" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-to-start" viewBox="0 0 24 24"><path d="M19 20 9 12l10-8z"/><path d="M5 19V5"/></symbol>
+      <symbol id="i-to-end" viewBox="0 0 24 24"><path d="m5 4 10 8-10 8z"/><path d="M19 5v14"/></symbol>
+      <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+      <symbol id="i-restore" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+      <symbol id="i-mark-in" viewBox="0 0 24 24"><path d="M9 4H5v16h4"/><path d="M12 12h8"/><path d="m16 8 4 4-4 4"/></symbol>
+      <symbol id="i-mark-out" viewBox="0 0 24 24"><path d="M15 4h4v16h-4"/><path d="M12 12H4"/><path d="m8 8-4 4 4 4"/></symbol>
+      <symbol id="i-preview" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8.5v7l5.5-3.5z" fill="currentColor"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></symbol>
+      <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6"/><path d="M8 11h6"/></symbol>
+      <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8 11h6"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M11 13h.01M15 13h.01M8 16h8"/></symbol>
+      <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+      <symbol id="i-logo" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="8" fill="#ffc940" stroke="none"/><path d="M11 9H8v14h3M21 9h3v14h-3" stroke="#1d1600" stroke-width="2.6" fill="none"/><path d="M14 12.2v7.6l6-3.8z" fill="#1d1600" stroke="none"/></symbol>
+    </defs>
+  </svg>
+
+  <header id="topbar">
+    <div class="brand"><svg class="logo"><use href="#i-logo"/></svg><span>Video Trimmer</span></div>
+    <div id="file-info" class="file-info">
+      <span id="file-name"></span>
+      <span id="file-meta"></span>
+    </div>
+    <div class="spacer"></div>
+    <div class="privacy" title="Videos are opened and exported on this computer. Nothing is uploaded.">
+      <svg><use href="#i-shield"/></svg>Stays on this computer
+    </div>
+    <button id="btn-open" class="btn"><svg><use href="#i-folder"/></svg>Open video</button>
+  </header>
+
+  <main id="workspace">
+    <section id="stage">
+      <video id="video" preload="auto" playsinline disablepictureinpicture></video>
+      <div id="audio-only"><svg><use href="#i-music"/></svg><span>Audio only</span></div>
+
+      <div id="dropzone">
+        <div class="drop-card">
+          <div class="drop-icon"><svg><use href="#i-upload"/></svg></div>
+          <h1>Drop a video here</h1>
+          <p>or</p>
+          <button id="btn-choose" class="btn primary large"><svg><use href="#i-folder"/></svg>Choose a video</button>
+          <p class="drop-hint">MP4, MOV, MKV, WebM, AVI and most other formats.<br>Your video is never uploaded. Everything happens on this computer.</p>
+        </div>
+      </div>
+
+      <div id="overlay" hidden>
+        <div class="overlay-card">
+          <div class="spinner" id="ov-spinner"></div>
+          <div id="ov-text"></div>
+          <div id="ov-sub"></div>
+          <div class="progress" id="ov-progress" hidden><div class="bar" id="ov-bar"></div></div>
+        </div>
+      </div>
+
+      <div id="preview-badge" hidden><span class="dot"></span>Previewing the result: removed parts are skipped</div>
+    </section>
+
+    <aside id="sidebar">
+      <div id="sidebar-scroll">
+      <section class="panel">
+        <h2>Trim</h2>
+        <p class="help">Drag the yellow handles on the timeline, or type exact times.</p>
+        <div class="field-row">
+          <label for="in-start">Start</label>
+          <input id="in-start" class="time-input" spellcheck="false" autocomplete="off">
+          <button class="icon-btn" id="btn-start-here" title="Set start to the playhead (I)"><svg><use href="#i-mark-in"/></svg></button>
+        </div>
+        <div class="field-row">
+          <label for="in-end">End</label>
+          <input id="in-end" class="time-input" spellcheck="false" autocomplete="off">
+          <button class="icon-btn" id="btn-end-here" title="Set end to the playhead (O)"><svg><use href="#i-mark-out"/></svg></button>
+        </div>
+        <div class="stat-row"><span>Between start and end</span><strong id="sel-length">–</strong></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Sections</h2>
+          <span class="count" id="section-count"></span>
+        </div>
+        <p class="help" id="sections-help">
+          To cut out a part in the middle: put the playhead where it starts and press
+          <kbd>S</kbd> to split, split again where it ends, then click that middle
+          section and press <kbd>Delete</kbd>.
+        </p>
+        <ol id="section-list"></ol>
+      </section>
+
+      <section class="panel" id="panel-export">
+        <h2>Export</h2>
+        <div class="segmented" id="mode-toggle" role="radiogroup">
+          <button data-mode="precise" role="radio">Precise</button>
+          <button data-mode="fast" role="radio">Fast, lossless</button>
+        </div>
+        <p class="help" id="mode-help"></p>
+
+        <div id="precise-options">
+          <label class="field"><span>Format</span><select id="sel-format"></select></label>
+          <label class="field" id="field-codec"><span>Video</span><select id="sel-codec"></select></label>
+          <label class="field" id="field-quality"><span>Quality</span><select id="sel-quality"></select></label>
+          <label class="field" id="field-res"><span>Size</span><select id="sel-res"></select></label>
+          <label class="check" id="field-audio"><input type="checkbox" id="chk-audio"><span>Include sound</span></label>
+          <p class="note" id="hdr-note" hidden></p>
+        </div>
+        <div id="fast-options" hidden>
+          <div class="field"><span>Format</span><div class="static" id="fast-format"></div></div>
+        </div>
+
+      </section>
+      </div>
+      <div id="export-bar">
+        <div class="summary">
+          <div><span>Result</span><strong id="out-length">–</strong></div>
+          <div class="muted" id="out-parts"></div>
+        </div>
+        <button id="btn-export" class="btn primary block large" disabled><svg><use href="#i-export"/></svg>Export video</button>
+      </div>
+    </aside>
+  </main>
+
+  <section id="editor">
+    <div id="toolbar">
+      <div class="group">
+        <button class="icon-btn" id="btn-go-start" title="Go to the beginning (Home)"><svg><use href="#i-to-start"/></svg></button>
+        <button class="icon-btn" id="btn-prev-frame" title="Back one frame (←) · Shift+← one second"><svg><use href="#i-chev-left"/></svg></button>
+        <button class="play-btn" id="btn-play" title="Play / pause (Space)"><svg><use href="#i-play"/></svg></button>
+        <button class="icon-btn" id="btn-next-frame" title="Forward one frame (→) · Shift+→ one second"><svg><use href="#i-chev-right"/></svg></button>
+        <button class="icon-btn" id="btn-go-end" title="Go to the end (End)"><svg><use href="#i-to-end"/></svg></button>
+        <div class="timecode"><span id="tc-current">00:00.000</span><span class="sep">/</span><span id="tc-total">00:00.000</span></div>
+      </div>
+
+      <div class="group tools">
+        <button class="tool" id="btn-mark-in" title="Set start at the playhead (I)"><svg><use href="#i-mark-in"/></svg><span>Start</span></button>
+        <button class="tool" id="btn-split" title="Split at the playhead (S)"><svg><use href="#i-scissors"/></svg><span>Split</span></button>
+        <button class="tool" id="btn-mark-out" title="Set end at the playhead (O)"><svg><use href="#i-mark-out"/></svg><span>End</span></button>
+        <button class="tool danger" id="btn-remove" title="Remove or restore the section under the playhead (Delete)"><svg><use href="#i-trash"/></svg><span>Remove</span></button>
+        <span class="divider"></span>
+        <button class="icon-btn" id="btn-undo" title="Undo"><svg><use href="#i-undo"/></svg></button>
+        <button class="icon-btn" id="btn-redo" title="Redo"><svg><use href="#i-redo"/></svg></button>
+      </div>
+
+      <div class="group right">
+        <button class="tool accent" id="btn-preview" title="Play only the parts you keep (P)"><svg><use href="#i-preview"/></svg><span>Preview result</span></button>
+        <button class="icon-btn" id="btn-mute" title="Mute (M)"><svg><use href="#i-volume"/></svg></button>
+        <div class="zoom">
+          <button class="icon-btn small" id="btn-zoom-out" title="Zoom out (−)"><svg><use href="#i-zoom-out"/></svg></button>
+          <input type="range" id="zoom" min="0" max="1000" value="0" title="Zoom the timeline">
+          <button class="icon-btn small" id="btn-zoom-in" title="Zoom in (+)"><svg><use href="#i-zoom-in"/></svg></button>
+        </div>
+        <button class="icon-btn" id="btn-shortcuts" title="Keyboard shortcuts"><svg><use href="#i-keyboard"/></svg></button>
+      </div>
+    </div>
+
+    <div id="timeline">
+      <div id="lane">
+        <canvas id="ruler"></canvas>
+        <div id="track">
+          <div id="track-clip">
+            <div id="thumbs"></div>
+            <div id="segs"></div>
+            <div class="dim" id="dim-left"></div>
+            <div class="dim" id="dim-right"></div>
+          </div>
+          <div id="sel-frame"></div>
+          <div id="splits"></div>
+          <div class="handle in" id="handle-in" data-drag="in" title="Drag to set the start"><i></i></div>
+          <div class="handle out" id="handle-out" data-drag="out" title="Drag to set the end"><i></i></div>
+        </div>
+        <div id="hover-line"><span id="hover-time"></span></div>
+        <div id="playhead"><div class="cap"></div></div>
+      </div>
+      <div id="scrollbar"><div id="scroll-thumb"></div></div>
+    </div>
+  </section>
+
+  <div id="drop-overlay"><div><svg><use href="#i-upload"/></svg>Drop to open</div></div>
+
+  <div id="modal" class="backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title">
+      <div class="modal-icon" id="m-icon"></div>
+      <h3 id="m-title"></h3>
+      <p id="m-text"></p>
+      <div class="progress big" id="m-progress"><div class="bar" id="m-bar"></div></div>
+      <div class="progress-meta" id="m-meta"><span id="m-percent"></span><span id="m-eta"></span></div>
+      <pre id="m-error" hidden></pre>
+      <div class="modal-actions" id="m-actions"></div>
+    </div>
+  </div>
+
+  <div id="shortcuts" class="backdrop" hidden>
+    <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="sc-title">
+      <h3 id="sc-title">Keyboard shortcuts</h3>
+      <div class="shortcut-grid" id="shortcut-grid"></div>
+      <div class="modal-actions"><button class="btn" id="btn-close-shortcuts">Close</button></div>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
