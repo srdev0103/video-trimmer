@@ -72,6 +72,16 @@ original file at full quality.
 
 Double-click a white split marker to remove it, or drag it to move it.
 
+### Hidden from screen sharing
+
+While you share your screen or record it (Zoom, Teams, Meet, OBS, screenshots…),
+the Video Trimmer window is left out of what others see, for as long as the
+share lasts. You still see and use the app as usual: an export keeps running,
+nothing is closed, and the recording app isn't touched. To share the app on
+purpose, turn off **View → Hide from Screen Sharing** (the choice is
+remembered). On Windows this needs Windows 10 version 2004 or later; older
+versions show a black box where the window is.
+
 ## Building the installers
 
 Everything is built on a Mac, including the Windows installer:

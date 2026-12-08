@@ -46,6 +46,39 @@ function ffmpegPath() {
   return exe;
 }
 
+// ---------------------------------------------------------------- settings
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+const settings = { hideFromCapture: true };
+
+function loadSettings() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+    if (typeof saved.hideFromCapture === 'boolean') settings.hideFromCapture = saved.hideFromCapture;
+  } catch {
+    // first run, or an unreadable file: keep the defaults
+  }
+}
+
+function saveSettings() {
+  try {
+    fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+    fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
+  } catch (err) {
+    console.error('Could not save settings:', err.message);
+  }
+}
+
+// Screen sharing, recordings and screenshots leave the window out; it stays on
+// screen and works as usual for the person using it, and no other app is
+// touched. macOS marks the window as not shareable; Windows 10 (2004) and 11
+// exclude it from capture (older Windows shows a black box instead).
+function setHideFromCapture(hide) {
+  settings.hideFromCapture = hide;
+  saveSettings();
+  if (win && !win.isDestroyed()) win.setContentProtection(hide);
+}
+
 // ---------------------------------------------------------------- window
 
 function createWindow() {
@@ -69,6 +102,7 @@ function createWindow() {
       spellcheck: false,
     },
   });
+  win.setContentProtection(settings.hideFromCapture); // before the window is first shown
   win.loadFile(path.join(appRoot, 'src', 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -127,6 +161,13 @@ function buildMenu() {
         { label: 'Zoom Timeline In', accelerator: 'CmdOrCtrl+=', click: menu('zoom-in') },
         { label: 'Zoom Timeline Out', accelerator: 'CmdOrCtrl+-', click: menu('zoom-out') },
         { label: 'Show Whole Timeline', accelerator: 'CmdOrCtrl+0', click: menu('zoom-fit') },
+        { type: 'separator' },
+        {
+          label: 'Hide from Screen Sharing',
+          type: 'checkbox',
+          checked: settings.hideFromCapture,
+          click: (item) => setHideFromCapture(item.checked),
+        },
         { type: 'separator' },
         { role: 'togglefullscreen' },
         ...(app.isPackaged ? [] : [{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }]),
@@ -378,6 +419,7 @@ ipcMain.handle('shell:open', (_e, p) => shell.openPath(p));
 app.whenReady().then(() => {
   if (!isFirstInstance) return;
   nativeTheme.themeSource = 'dark';
+  loadSettings();
   handleProtocol();
   buildMenu();
   createWindow();
