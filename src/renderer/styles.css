@@ -46,7 +46,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   -webkit-app-region: drag;
 }
 body.mac #topbar { padding-left: 86px; }
-#topbar button, #topbar .privacy, #file-info { -webkit-app-region: no-drag; }
+#topbar button, #topbar .privacy, #topbar .opacity-ctl, #file-info { -webkit-app-region: no-drag; }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 650; font-size: 14px; letter-spacing: -0.01em; white-space: nowrap; }
 .brand .logo { width: 22px; height: 22px; }
 .file-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding-left: 14px; border-left: 1px solid var(--line); }
@@ -56,6 +56,10 @@ body.no-video .file-info { display: none; }
 .spacer { flex: 1; }
 .privacy { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .privacy svg { width: 15px; height: 15px; color: var(--success); }
+.opacity-ctl { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.opacity-ctl svg { width: 15px; height: 15px; }
+.opacity-ctl input { width: 80px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.opacity-ctl output { min-width: 30px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ------------------------------------------------------------------ buttons */
 .btn {

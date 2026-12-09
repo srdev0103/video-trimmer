@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ff from './ffmpeg.js';
+import { clampOpacity } from '../shared/opacity.js';
 import { registerSchemePrivileges, handleProtocol, serveFile } from './media-protocol.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,12 +50,13 @@ function ffmpegPath() {
 // ---------------------------------------------------------------- settings
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-const settings = { hideFromCapture: true };
+const settings = { hideFromCapture: true, opacity: 100 };
 
 function loadSettings() {
   try {
     const saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     if (typeof saved.hideFromCapture === 'boolean') settings.hideFromCapture = saved.hideFromCapture;
+    if (typeof saved.opacity === 'number') settings.opacity = clampOpacity(saved.opacity);
   } catch {
     // first run, or an unreadable file: keep the defaults
   }
@@ -79,6 +81,26 @@ function setHideFromCapture(hide) {
   if (win && !win.isDestroyed()) win.setContentProtection(hide);
 }
 
+// The whole window, contents included, drawn see-through: the window's alpha on
+// macOS, a layered window on Windows. Clicks and typing still go to the window,
+// not to what shows through. Applied live while the slider moves; saved when
+// it is let go.
+function setOpacity(percent, save) {
+  const level = clampOpacity(percent);
+  if (win && !win.isDestroyed()) {
+    const wasOpaque = win.getOpacity() >= 1;
+    win.setOpacity(level / 100);
+    // Windows restyles the window the first time it goes below 100%: apply the
+    // screen-sharing setting again so it is sure to still hold.
+    if (process.platform === 'win32' && wasOpaque && level < 100) win.setContentProtection(settings.hideFromCapture);
+  }
+  if (save) {
+    settings.opacity = level;
+    saveSettings();
+  }
+  return level;
+}
+
 // ---------------------------------------------------------------- window
 
 function createWindow() {
@@ -94,6 +116,7 @@ function createWindow() {
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     trafficLightPosition: isMac ? { x: 18, y: 18 } : undefined,
     autoHideMenuBar: true,
+    opacity: settings.opacity / 100,
     webPreferences: {
       preload: path.join(here, '..', 'preload.cjs'),
       contextIsolation: true,
@@ -225,8 +248,10 @@ ipcMain.handle('app:ready', () => {
   rendererReady = true;
   const file = pendingFile;
   pendingFile = null;
-  return { file, platform: process.platform };
+  return { file, platform: process.platform, opacity: settings.opacity };
 });
+
+ipcMain.handle('window:opacity', (_e, percent, save) => setOpacity(percent, save === true));
 
 ipcMain.handle('dialog:open', async () => {
   const result = await dialog.showOpenDialog(win, {

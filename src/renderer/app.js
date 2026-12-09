@@ -2,6 +2,7 @@
 import { formatTime, formatLength, parseTime } from '../shared/time.js';
 import * as M from '../shared/edit-model.js';
 import { FORMATS, CODEC_LABELS, QUALITIES, RESOLUTIONS } from '../shared/formats.js';
+import { MIN_OPACITY, clampOpacity } from '../shared/opacity.js';
 
 const vt = window.vt;
 const $ = (id) => document.getElementById(id);
@@ -1320,6 +1321,21 @@ vt.on('menu', (action) => {
 });
 vt.on('open-file', (file) => openVideo(file));
 
+// Window opacity (top bar). The main process applies it live and saves it on release.
+const opacityInput = $('opacity');
+function showOpacity(percent) {
+  opacityInput.value = percent;
+  $('opacity-value').textContent = `${percent}%`;
+}
+function sendOpacity(save) {
+  const percent = clampOpacity(opacityInput.value);
+  showOpacity(percent);
+  vt.setOpacity(percent, save).catch((err) => console.error('Could not change opacity:', err.message));
+}
+opacityInput.min = MIN_OPACITY;
+opacityInput.addEventListener('input', () => sendOpacity(false));
+opacityInput.addEventListener('change', () => sendOpacity(true));
+
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 window.addEventListener('dragenter', (e) => {
@@ -1349,7 +1365,10 @@ document.body.classList.add(S.platform === 'darwin' ? 'mac' : 'win');
 if (settings.muted) setIcon($('btn-mute'), 'mute');
 setupExportOptions();
 render();
-vt.ready().then(({ file }) => file && openVideo(file));
+vt.ready().then(({ file, opacity }) => {
+  showOpacity(clampOpacity(opacity));
+  if (file) openVideo(file);
+});
 
 // For automated checks.
 window.__vt = { S, M, openVideo, seek, split, markIn, markOut, toggleRemoveCurrent, togglePreview, render };

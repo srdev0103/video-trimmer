@@ -82,6 +82,13 @@ purpose, turn off **View → Hide from Screen Sharing** (the choice is
 remembered). On Windows this needs Windows 10 version 2004 or later; older
 versions show a black box where the window is.
 
+### See-through window
+
+Drag the opacity slider at the top of the window (the half-filled circle,
+30–100%) to make the whole window see-through, for example to follow a guide
+or a call behind it while you edit. Clicks and typing still go to Video
+Trimmer, not to what shows through. The setting is remembered.
+
 ## Building the installers
 
 Everything is built on a Mac, including the Windows installer:
