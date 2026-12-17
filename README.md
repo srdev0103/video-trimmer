@@ -55,6 +55,16 @@ adds Start-menu and desktop shortcuts. Uninstall it from **Settings → Apps**.
 
 Remove a video from the list with the × on its row (or ⌘⌫ / Ctrl+Backspace).
 
+### Keep working while it exports
+
+While a video (or all of them) exports, click **Hide** in the progress window,
+press Esc, or click outside it. The export carries on, and its progress shows
+at the bottom of the right sidebar (**Show progress** brings the window back;
+**Cancel** stops it). Meanwhile you can watch, trim, switch between videos and
+add more. Each export uses the cuts and settings it started with. When it
+finishes, nothing pops up: the result waits in the sidebar with **Show in
+Finder** and **Details**.
+
 ### Export settings
 
 - **Precise** (default) cuts on exactly the frames you chose and re-encodes the

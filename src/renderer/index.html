@@ -155,6 +155,26 @@
       </section>
       </div>
       <div id="export-bar">
+        <div id="bg-export" hidden>
+          <div class="bg-head">
+            <div class="bg-icon" id="bg-icon"></div>
+            <div class="t">
+              <div class="bg-title" id="bg-title"></div>
+              <div class="bg-sub" id="bg-sub"></div>
+            </div>
+            <button class="icon-btn small" id="bg-close" title="Dismiss"><svg><use href="#i-close"/></svg></button>
+          </div>
+          <div id="bg-running">
+            <div class="progress"><div class="bar" id="bg-bar"></div></div>
+            <div class="progress-meta"><span id="bg-percent"></span><span id="bg-eta"></span></div>
+          </div>
+          <div class="bg-actions">
+            <button class="btn" id="bg-show">Show progress</button>
+            <button class="btn" id="bg-cancel">Cancel</button>
+            <button class="btn" id="bg-reveal">Show in Finder</button>
+            <button class="btn" id="bg-details">Details</button>
+          </div>
+        </div>
         <div class="summary">
           <div><span>Result</span><strong id="out-length">–</strong></div>
           <div class="muted" id="out-parts"></div>

@@ -33,6 +33,10 @@ const items = [];
 let active = null;
 let nextKey = 1;
 let batch = null; // a running "Export all"
+let single = null; // a running "Export this video": { item, output, started }
+// The progress window can be hidden while an export runs; progress then
+// shows in the sidebar, and the result stays there when it finishes.
+const ex = { hidden: false, outcome: null, pct: 0, filePct: 0, eta: '', title: '', sub: '' };
 let selfTestMode = false;
 
 // ================================================================ helpers
@@ -105,14 +109,13 @@ function saveSettings() {
 // ================================================================ opening a video
 
 async function chooseAndOpen() {
-  if (S.exporting) return;
   const files = await vt.chooseVideos();
   if (files?.length) addVideos(files);
 }
 
 /** Adds videos (files, or folders of them) to the list. The first one opens if nothing is open yet. */
 async function addVideos(paths) {
-  if (!paths?.length || S.exporting) return;
+  if (!paths?.length) return;
   let files = [];
   try {
     files = await vt.expand(paths);
@@ -194,7 +197,7 @@ function stash() {
 
 /** Opens a video from the list in the editor, exactly as it was left. */
 function activate(item) {
-  if (!item || item === active || S.exporting) return;
+  if (!item || item === active) return;
   if (item.status !== 'ready') {
     if (item.status === 'error') toast(item.error, 'error');
     return;
@@ -264,7 +267,11 @@ function clearEditor() {
 }
 
 async function removeItem(item) {
-  if (!item || S.exporting) return;
+  if (!item) return;
+  if (S.exporting) {
+    toast('You can remove videos once the export has finished.');
+    return;
+  }
   const edited = (item === active ? history.undo.length : item.undo.length) > 0;
   if (edited && !selfTestMode && !confirm(`Remove “${item.name}” from the list?\n\nThe cuts you made to it will be lost.`)) return;
   const i = items.indexOf(item);
@@ -339,8 +346,11 @@ function renderClips() {
     }
 
     const meta = li.querySelector('.meta');
-    meta.classList.remove('trimmed');
-    if (item.status === 'loading') meta.textContent = 'Opening…';
+    meta.classList.remove('trimmed', 'exporting');
+    if (item === exportingItem()) {
+      meta.textContent = `Exporting… ${ex.filePct}%`; // this video's own progress
+      meta.classList.add('exporting');
+    } else if (item.status === 'loading') meta.textContent = 'Opening…';
     else if (item.status === 'error') meta.textContent = 'Can’t be opened';
     else {
       const sum = editSummary(item);
@@ -1201,7 +1211,11 @@ for (const s of document.querySelectorAll('select')) s.addEventListener('change'
 // ================================================================ export
 
 async function doExport() {
-  if (!S.ready || S.exporting) return;
+  if (S.exporting) {
+    toast('An export is already running.');
+    return;
+  }
+  if (!S.ready) return;
   const ranges = M.keptRanges(S.edit);
   if (!ranges.length) {
     toast('Everything is removed. Restore a section first.');
@@ -1215,35 +1229,157 @@ async function doExport() {
   const output = await vt.chooseOutput({ defaultName: `${base} (trimmed).${ext}`, ext, sourcePath: S.video.path });
   if (!output) return;
 
+  const item = active; // the video being exported, even if another is opened meanwhile
   S.exporting = true;
-  renderExportPanel();
+  single = { item, output, started: performance.now() };
+  startExportUi('Exporting…', fileName(output));
+  render();
   showExportModal('running', { output });
   let result;
   try {
-    result = await vt.startExport({ id: S.video.id, output, ranges, ...choice });
+    result = await vt.startExport({ id: item.desc.id, output, ranges, ...choice });
   } catch (err) {
     result = { ok: false, error: err.message };
   }
   S.exporting = false;
-  if (active && !result.cancelled) active.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
+  single = null;
+  if (item && !result.cancelled) item.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
   render();
-  if (result.ok) showExportModal('done', result);
-  else if (result.cancelled) hideModal();
-  else showExportModal('error', result);
+  if (result.cancelled) {
+    hideModal();
+    endExportUi(null);
+  } else if (result.ok) {
+    showExportModal('done', result);
+    endExportUi({ ok: true, title: 'Your video is ready', sub: `${fileName(result.output)} · ${formatBytes(result.size)}`, reveal: () => vt.reveal(result.output) });
+  } else {
+    showExportModal('error', result);
+    endExportUi({ ok: false, title: 'The export didn’t work', sub: (result.error || '').split('\n').pop() });
+  }
 }
+
+// ---------------------------------------------------------------- hiding the progress window
+
+function exportingItem() {
+  if (!S.exporting) return null;
+  return batch ? batch.jobs[batch.index]?.item ?? null : single?.item ?? null;
+}
+
+function startExportUi(title, sub) {
+  Object.assign(ex, { hidden: false, outcome: null, pct: 0, filePct: 0, eta: 'Starting…', title, sub });
+  renderBgPanel();
+}
+
+/** Hides the progress window; the export carries on and shows its progress in the sidebar. */
+function hideExportWindow() {
+  if (!S.exporting) return;
+  ex.hidden = true;
+  hideModal();
+  renderBgPanel();
+}
+
+function showExportWindow() {
+  ex.hidden = false;
+  $('modal').hidden = false;
+  renderBgPanel();
+}
+
+/**
+ * The export ended. Shown in the progress window as before, unless that was
+ * hidden: then nothing pops up; the result waits in the sidebar instead.
+ */
+function endExportUi(outcome) {
+  if (ex.hidden && outcome) {
+    hideModal(); // keep the summary ready for "Details"
+    ex.outcome = outcome;
+    toast(outcome.title, outcome.ok ? '' : 'error');
+  } else {
+    ex.outcome = null;
+  }
+  ex.hidden = false;
+  renderBgPanel();
+}
+
+function cancelRunningExport() {
+  if (batch) batch.cancelled = true;
+  vt.cancelExport();
+}
+
+function etaText(elapsed, fraction) {
+  if (!(fraction > 0.02 && elapsed > 1.5)) return 'Starting…';
+  const left = (elapsed * (1 - fraction)) / fraction;
+  return left < 60 ? `About ${Math.max(1, Math.round(left))} s left` : `About ${Math.round(left / 60)} min left`;
+}
+
+let clipsTimer = 0;
+function showExportProgress(fraction, startedAt, fileFraction = fraction) {
+  ex.pct = Math.floor(fraction * 100);
+  ex.filePct = Math.floor(fileFraction * 100);
+  ex.eta = etaText((performance.now() - startedAt) / 1000, fraction);
+  renderBgPanel();
+  if (!clipsTimer) {
+    clipsTimer = setTimeout(() => {
+      clipsTimer = 0;
+      renderClips();
+    }, 400);
+  }
+}
+
+function renderBgPanel() {
+  const panel = $('bg-export');
+  const running = S.exporting && ex.hidden;
+  const outcome = !S.exporting ? ex.outcome : null;
+  panel.hidden = !running && !outcome;
+  if (panel.hidden) return;
+  panel.classList.toggle('ok', Boolean(outcome?.ok));
+  panel.classList.toggle('err', Boolean(outcome && !outcome.ok));
+  const iconBox = $('bg-icon');
+  const want = running ? 'spin' : outcome.ok ? 'check' : 'alert';
+  if (iconBox.dataset.show !== want) {
+    iconBox.dataset.show = want;
+    iconBox.replaceChildren(running ? el('div', { class: 'spinner' }) : icon(want));
+  }
+  $('bg-title').textContent = running ? ex.title : outcome.title;
+  $('bg-sub').textContent = running ? ex.sub : outcome.sub || '';
+  $('bg-sub').title = $('bg-sub').textContent;
+  $('bg-running').hidden = !running;
+  if (running) {
+    $('bg-bar').style.width = `${ex.pct}%`;
+    $('bg-percent').textContent = `${ex.pct}%`;
+    $('bg-eta').textContent = ex.eta;
+  }
+  $('bg-show').hidden = !running;
+  $('bg-cancel').hidden = !running;
+  $('bg-close').hidden = running;
+  $('bg-reveal').hidden = running || !outcome.reveal;
+  $('bg-reveal').textContent = isMac() ? 'Show in Finder' : 'Show in folder';
+  $('bg-details').hidden = running;
+}
+
+$('bg-show').addEventListener('click', showExportWindow);
+$('bg-cancel').addEventListener('click', cancelRunningExport);
+$('bg-reveal').addEventListener('click', () => ex.outcome?.reveal?.());
+$('bg-details').addEventListener('click', () => {
+  $('modal').hidden = false;
+});
+$('bg-close').addEventListener('click', () => {
+  ex.outcome = null;
+  renderBgPanel();
+});
+// Clicking outside the progress window hides it (the export keeps going).
+$('modal').addEventListener('click', (e) => {
+  if (e.target === $('modal') && S.exporting) hideExportWindow();
+});
 
 let exportStarted = 0;
 function showExportModal(state, data = {}) {
   const modal = $('modal');
-  modal.hidden = false;
+  if (!(ex.hidden && state === 'running')) modal.hidden = false;
   const iconBox = $('m-icon');
   const actions = $('m-actions');
   $('m-error').hidden = true;
   $('m-list').hidden = true;
   $('m-progress').hidden = state !== 'running';
   $('m-meta').hidden = state !== 'running';
-  const fileName = (p) => p.split(/[\\/]/).pop();
-
   if (state === 'running') {
     exportStarted = performance.now();
     iconBox.className = 'modal-icon';
@@ -1253,7 +1389,10 @@ function showExportModal(state, data = {}) {
     $('m-bar').style.width = '0%';
     $('m-percent').textContent = '0%';
     $('m-eta').textContent = 'Starting…';
-    actions.replaceChildren(el('button', { class: 'btn', onclick: () => vt.cancelExport() }, 'Cancel'));
+    actions.replaceChildren(
+      el('button', { class: 'btn', onclick: hideExportWindow, title: 'Keep working while it exports (Esc)' }, 'Hide'),
+      el('button', { class: 'btn', onclick: cancelRunningExport }, 'Cancel'),
+    );
   } else if (state === 'done') {
     iconBox.className = 'modal-icon ok';
     iconBox.replaceChildren(icon('check'));
@@ -1291,7 +1430,10 @@ function hideModal() {
  * number when taken. One video failing doesn't stop the others.
  */
 async function exportAll({ folder: given } = {}) {
-  if (S.exporting) return;
+  if (S.exporting) {
+    toast('An export is already running.');
+    return;
+  }
   stash();
   const ready = items.filter((it) => it.status === 'ready');
   const jobs = ready.map((item) => {
@@ -1323,6 +1465,7 @@ ${lines.join('\n')}`)) return;
   const choice = exportChoice();
   S.exporting = true;
   batch = { folder, jobs: todo, index: 0, done: 0, total: todo.reduce((s, j) => s + j.length, 0) || 1, results: [], cancelled: false, started: performance.now() };
+  startExportUi(`Exporting 1 of ${todo.length}…`, todo[0].item.name);
   render();
   showBatchModal('running');
   for (let n = 0; n < todo.length && !batch.cancelled; n++) {
@@ -1334,8 +1477,10 @@ ${lines.join('\n')}`)) return;
     try {
       const output = await vt.exportTarget(folder, exportName(job.item.desc.name, ext));
       job.output = output;
+      ex.filePct = 0;
+      ex.title = `Exporting ${n + 1} of ${todo.length}…`;
+      ex.sub = job.item.name;
       showBatchModal('running');
-      if (selfTestMode && n === 1) await vt.snapshot('exporting');
       result = await vt.startExport({ id: job.item.desc.id, output, ranges: job.ranges, ...choice });
     } catch (err) {
       result = { ok: false, error: err.message };
@@ -1353,8 +1498,18 @@ ${lines.join('\n')}`)) return;
   S.exporting = false;
   render();
   showBatchModal('done');
-  lastBatch = batch;
+  const b = batch;
+  lastBatch = b;
   batch = null;
+  const ok = b.results.filter((r) => r.ok).length;
+  const failed = b.results.length - ok;
+  endExportUi({
+    ok: !failed && !b.cancelled,
+    title: b.cancelled ? `Stopped: ${ok} of ${b.jobs.length} exported` : failed ? `${ok} of ${b.jobs.length} videos exported` : `${ok} video${ok === 1 ? '' : 's'} exported`,
+    sub: failed ? `${failed} didn’t work. See Details.` : `Saved in ${b.folder}`,
+    reveal: ok ? () => vt.openPath(b.folder) : null,
+  });
+  renderClips();
 }
 let lastBatch = null;
 
@@ -1362,9 +1517,9 @@ const fileName = (p) => p.split(/[\\/]/).pop();
 
 function showBatchModal(state) {
   const b = batch;
-  $('modal').hidden = false;
-  $('m-error').hidden = true;
   const running = state === 'running';
+  if (!(ex.hidden && running)) $('modal').hidden = false;
+  $('m-error').hidden = true;
   $('m-progress').hidden = !running;
   $('m-meta').hidden = !running;
   const iconBox = $('m-icon');
@@ -1388,13 +1543,10 @@ function showBatchModal(state) {
     iconBox.replaceChildren(el('div', { class: 'spinner' }));
     $('m-title').textContent = `Exporting ${b.index + 1} of ${count}…`;
     $('m-text').textContent = `Into ${b.folder}`;
-    actions.replaceChildren(el('button', {
-      class: 'btn',
-      onclick: () => {
-        b.cancelled = true;
-        vt.cancelExport();
-      },
-    }, 'Cancel'));
+    actions.replaceChildren(
+      el('button', { class: 'btn', onclick: hideExportWindow, title: 'Keep working while it exports (Esc)' }, 'Hide'),
+      el('button', { class: 'btn', onclick: cancelRunningExport }, 'Cancel'),
+    );
     updateBatchProgress();
     return;
   }
@@ -1425,13 +1577,8 @@ function updateBatchProgress() {
   const pct = Math.floor(overall * 100);
   $('m-bar').style.width = `${pct}%`;
   $('m-percent').textContent = `${pct}% of all`;
-  const elapsed = (performance.now() - b.started) / 1000;
-  if (overall > 0.02 && elapsed > 1.5) {
-    const left = (elapsed * (1 - overall)) / overall;
-    $('m-eta').textContent = left < 60 ? `About ${Math.max(1, Math.round(left))} s left` : `About ${Math.round(left / 60)} min left`;
-  } else {
-    $('m-eta').textContent = 'Starting…';
-  }
+  $('m-eta').textContent = etaText((performance.now() - b.started) / 1000, overall);
+  showExportProgress(overall, b.started, b.fileProgress || 0);
 }
 
 vt.on('export:progress', ({ progress }) => {
@@ -1443,11 +1590,8 @@ vt.on('export:progress', ({ progress }) => {
   const pct = Math.floor(progress * 100);
   $('m-bar').style.width = `${pct}%`;
   $('m-percent').textContent = `${pct}%`;
-  const elapsed = (performance.now() - exportStarted) / 1000;
-  if (progress > 0.02 && elapsed > 1.5) {
-    const left = (elapsed * (1 - progress)) / progress;
-    $('m-eta').textContent = left < 60 ? `About ${Math.max(1, Math.round(left))} s left` : `About ${Math.round(left / 60)} min left`;
-  }
+  $('m-eta').textContent = etaText((performance.now() - exportStarted) / 1000, progress);
+  showExportProgress(progress, exportStarted);
 });
 vt.on('proxy:progress', ({ id, progress }) => {
   if (S.video?.id === id && !S.ready) {
@@ -1665,7 +1809,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (!$('modal').hidden) {
-    if (e.key === 'Escape' && !S.exporting) hideModal();
+    if (e.key === 'Escape') S.exporting ? hideExportWindow() : hideModal();
     return;
   }
   const tag = e.target.tagName;
@@ -1747,7 +1891,7 @@ window.addEventListener('dragenter', (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   dragDepth++;
-  if (!S.exporting) document.body.classList.add('dragging');
+  document.body.classList.add('dragging');
 });
 window.addEventListener('dragleave', (e) => {
   if (!hasFiles(e)) return;
@@ -1759,7 +1903,6 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   document.body.classList.remove('dragging');
-  if (S.exporting) return;
   const paths = [...(e.dataTransfer?.files || [])].map((f) => vt.pathForFile(f)).filter(Boolean);
   if (paths.length) addVideos(paths);
 });
@@ -1846,7 +1989,25 @@ async function runSelfTest({ out, files }) {
 
   // Export all, quickly (Precise, MP4 H.264, smaller files), into the test folder.
   Object.assign(settings, { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'small', resolution: 0, includeAudio: true });
-  await exportAll({ folder: out });
+  const exporting = exportAll({ folder: out });
+  await until(() => batch && !$('modal').hidden, 20000);
+  await vt.snapshot('exporting');
+
+  // Hide the progress window and keep working while it exports.
+  hideExportWindow();
+  step('progress window hides, export carries on', $('modal').hidden && !$('bg-export').hidden && S.exporting);
+  await wait(600);
+  await vt.snapshot('exporting-hidden');
+  const other = items.find((it) => it !== active && it.status === 'ready');
+  activate(other);
+  const switched = await until(() => S.ready && active === other, 60000);
+  step('open another video during the export', switched, { stillExporting: S.exporting });
+  await exporting;
+  step('finishing while hidden pops nothing up; the result waits in the sidebar',
+    $('modal').hidden && Boolean(ex.outcome) && !$('bg-export').hidden, { title: ex.outcome?.title });
+  await vt.snapshot('done-hidden');
+  $('bg-details').click();
+  step('Details reopens the summary', !$('modal').hidden);
   await vt.snapshot('done');
   report.exports = (lastBatch?.results || []).map((r) => ({
     name: r.job.item.name, ok: r.ok, output: r.output, size: r.size, expected: Math.round(r.job.length * 1000) / 1000, error: r.error,

@@ -117,6 +117,23 @@ body.no-items #clips { display: none; }
 .clip .remove:hover { background: var(--panel-3); color: var(--danger); }
 .clip .remove svg { width: 14px; height: 14px; }
 .clips-foot { padding: 10px 12px 14px; border-top: 1px solid var(--line); }
+#bg-export { margin: 12px 0 4px; padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line-2); }
+#bg-export.ok { border-color: rgba(60, 207, 142, .45); }
+#bg-export.err { border-color: rgba(255, 97, 97, .5); }
+.bg-head { display: flex; gap: 10px; align-items: flex-start; }
+.bg-head .t { flex: 1; min-width: 0; }
+.bg-icon { width: 26px; height: 26px; flex: none; border-radius: 8px; display: grid; place-items: center; background: rgba(255, 201, 64, .12); color: var(--accent); }
+.bg-icon .spinner { width: 15px; height: 15px; border-width: 2px; margin: 0; }
+.bg-icon svg { width: 15px; height: 15px; }
+#bg-export.ok .bg-icon { background: rgba(60, 207, 142, .14); color: var(--success); }
+#bg-export.err .bg-icon { background: rgba(255, 97, 97, .14); color: var(--danger); }
+.bg-title { font-weight: 650; font-size: 13px; }
+.bg-sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#bg-export .progress { margin-top: 10px; }
+#bg-export .progress-meta { margin-top: 6px; }
+.bg-actions { display: flex; gap: 8px; margin-top: 10px; }
+.bg-actions .btn { flex: 1; height: 28px; padding: 0 10px; font-size: 12px; }
+.clip .meta.exporting { color: var(--accent); }
 .all-summary { margin-top: 8px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
 #btn-export-all { margin-top: 8px; }
 #m-list { list-style: none; margin: 16px 0 0; padding: 0; max-height: 240px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 10px; }
