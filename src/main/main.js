@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ff from './ffmpeg.js';
 import { clampOpacity } from '../shared/opacity.js';
+import { freeName } from '../shared/naming.js';
 import { registerSchemePrivileges, handleProtocol, serveFile } from './media-protocol.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,12 +21,16 @@ const VIDEO_EXTENSIONS = [
 
 registerSchemePrivileges();
 
-const isFirstInstance = app.requestSingleInstanceLock();
+// VT_SELFTEST=<folder of videos> and VT_SELFTEST_OUT=<folder>: trim every
+// video in a hidden window, export them all, print a JSON report and quit.
+const selfTest = process.env.VT_SELFTEST ? { input: process.env.VT_SELFTEST, out: process.env.VT_SELFTEST_OUT || os.tmpdir() } : null;
+
+const isFirstInstance = selfTest ? true : app.requestSingleInstanceLock();
 if (!isFirstInstance) app.quit();
 
 let win = null;
 let rendererReady = false;
-let pendingFile = fileFromArgv(process.argv);
+let pendingFiles = selfTest ? [selfTest.input] : filesFromArgv(process.argv);
 const videos = new Map(); // id → { path, info }
 let exportJob = null; // { controller, output }
 let proxyJob = null; // AbortController
@@ -123,11 +128,12 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      offscreen: Boolean(selfTest && process.env.VT_SNAPSHOT), // self-test pictures
     },
   });
   win.setContentProtection(settings.hideFromCapture); // before the window is first shown
   win.loadFile(path.join(appRoot, 'src', 'renderer', 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  if (!selfTest) win.once('ready-to-show', () => win.show());
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('close', (e) => {
@@ -159,8 +165,13 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        { label: 'Open Video…', accelerator: 'CmdOrCtrl+O', click: menu('open') },
-        { label: 'Export…', accelerator: 'CmdOrCtrl+E', click: menu('export') },
+        { label: 'Add Videos…', accelerator: 'CmdOrCtrl+O', click: menu('open') },
+        { label: 'Export This Video…', accelerator: 'CmdOrCtrl+E', click: menu('export') },
+        { label: 'Export All Videos…', accelerator: 'Shift+CmdOrCtrl+E', click: menu('export-all') },
+        { type: 'separator' },
+        { label: 'Previous Video', accelerator: 'CmdOrCtrl+Up', click: menu('prev-video') },
+        { label: 'Next Video', accelerator: 'CmdOrCtrl+Down', click: menu('next-video') },
+        { label: 'Remove Video from List', accelerator: 'CmdOrCtrl+Backspace', click: menu('remove-video') },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -215,13 +226,13 @@ function isVideoFile(p) {
   }
 }
 
-function fileFromArgv(argv) {
-  return argv.slice(1).find((a) => !a.startsWith('-') && isVideoFile(a)) || null;
+function filesFromArgv(argv) {
+  return argv.slice(1).filter((a) => !a.startsWith('-') && isVideoFile(a));
 }
 
 function openFromOS(filePath) {
   if (rendererReady) send('open-file', filePath);
-  else pendingFile = filePath;
+  else pendingFiles.push(filePath);
   if (win) {
     if (win.isMinimized()) win.restore();
     win.focus();
@@ -234,8 +245,8 @@ app.on('open-file', (e, filePath) => {
 });
 
 app.on('second-instance', (_e, argv) => {
-  const f = fileFromArgv(argv);
-  if (f) openFromOS(f);
+  const files = filesFromArgv(argv);
+  if (files.length) files.forEach(openFromOS);
   else if (win) {
     if (win.isMinimized()) win.restore();
     win.focus();
@@ -246,23 +257,93 @@ app.on('second-instance', (_e, argv) => {
 
 ipcMain.handle('app:ready', () => {
   rendererReady = true;
-  const file = pendingFile;
-  pendingFile = null;
-  return { file, platform: process.platform, opacity: settings.opacity };
+  const files = pendingFiles;
+  pendingFiles = [];
+  return { files, platform: process.platform, opacity: settings.opacity, selfTest: selfTest ? { out: selfTest.out } : null };
 });
 
 ipcMain.handle('window:opacity', (_e, percent, save) => setOpacity(percent, save === true));
 
 ipcMain.handle('dialog:open', async () => {
   const result = await dialog.showOpenDialog(win, {
-    title: 'Open a video',
-    properties: ['openFile'],
+    title: 'Add videos',
+    buttonLabel: 'Add',
+    properties: ['openFile', 'multiSelections'],
     filters: [
       { name: 'Videos', extensions: VIDEO_EXTENSIONS },
       { name: 'All Files', extensions: ['*'] },
     ],
   });
+  return result.canceled ? [] : result.filePaths;
+});
+
+// Dropped or opened paths → the video files among them (folders are
+// searched a few levels deep), in natural order within each folder.
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+async function videosIn(paths) {
+  const out = [];
+  async function walk(p, depth) {
+    let st;
+    try {
+      st = await fs.promises.stat(p);
+    } catch {
+      return;
+    }
+    if (st.isFile()) {
+      if (VIDEO_EXTENSIONS.includes(path.extname(p).slice(1).toLowerCase())) out.push(p);
+      return;
+    }
+    if (!st.isDirectory() || depth > 3) return;
+    let names = [];
+    try {
+      names = (await fs.promises.readdir(p)).filter((n) => !n.startsWith('.')).sort(collator.compare);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      if (out.length >= 500) return;
+      await walk(path.join(p, n), depth + 1);
+    }
+  }
+  for (const p of paths) if (typeof p === 'string') await walk(p, 0);
+  return [...new Set(out)];
+}
+ipcMain.handle('files:expand', (_e, paths) => videosIn(Array.isArray(paths) ? paths : []));
+
+ipcMain.handle('dialog:folder', async (_e, defaultPath) => {
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Export all videos to…',
+    buttonLabel: 'Export Here',
+    defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined,
+    properties: ['openDirectory', 'createDirectory'],
+  });
   return result.canceled ? null : result.filePaths[0];
+});
+
+// A file name in `folder` that doesn't exist yet: "Clip (trimmed).mp4",
+// then "Clip (trimmed) 2.mp4"… Exporting never overwrites anything.
+ipcMain.handle('export:target', (_e, folder, name) =>
+  path.join(folder, freeName(path.basename(String(name)), (candidate) => fs.existsSync(path.join(folder, candidate)))));
+
+ipcMain.handle('video:close', (_e, id) => {
+  videos.delete(id);
+});
+
+// Self-test pictures (VT_SNAPSHOT=<folder>).
+ipcMain.handle('selftest:snapshot', async (_e, name) => {
+  const dir = selfTest && process.env.VT_SNAPSHOT;
+  if (!dir || !/^[\w-]+$/.test(String(name))) return false;
+  await new Promise((r) => setTimeout(r, 400));
+  const image = await win.webContents.capturePage();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${name}.png`), image.toPNG());
+  return true;
+});
+
+ipcMain.on('selftest:report', (_e, report) => {
+  if (!selfTest) return;
+  process.stdout.write(`VT_SELFTEST ${JSON.stringify(report)}\n`);
+  app.exit(report?.ok ? 0 : 1);
 });
 
 ipcMain.handle('video:load', async (_e, filePath) => {
@@ -275,9 +356,6 @@ ipcMain.handle('video:load', async (_e, filePath) => {
   if (!stat.isFile()) throw new Error('That is a folder, not a video file.');
   const info = await ff.probe(ffmpegPath(), filePath);
   if (!info.duration) throw new Error('Could not read how long this video is.');
-  cancelThumbs();
-  proxyJob?.abort();
-  videos.clear();
   const id = crypto.randomUUID();
   videos.set(id, { path: filePath, info, size: stat.size, mtime: stat.mtimeMs });
   return {
@@ -443,6 +521,12 @@ ipcMain.handle('shell:open', (_e, p) => shell.openPath(p));
 
 app.whenReady().then(() => {
   if (!isFirstInstance) return;
+  if (selfTest) {
+    setTimeout(() => {
+      process.stdout.write('VT_SELFTEST {"ok":false,"error":"timed out"}\n');
+      app.exit(1);
+    }, 600000);
+  }
   nativeTheme.themeSource = 'dark';
   loadSettings();
   handleProtocol();

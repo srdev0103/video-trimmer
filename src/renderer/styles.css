@@ -88,7 +88,48 @@ body.no-video .file-info { display: none; }
 .icon-btn.small svg { width: 15px; height: 15px; }
 
 /* ------------------------------------------------------------------ stage */
-#workspace { display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
+#workspace { display: grid; grid-template-columns: auto minmax(0, 1fr) 320px; min-height: 0; }
+
+/* ------------------------------------------------------------------ video list */
+#clips { width: 236px; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line); }
+body.no-items #clips { display: none; }
+.clips-head { display: flex; justify-content: space-between; align-items: baseline; padding: 14px 14px 8px; }
+.clips-head h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; font-weight: 700; }
+#clip-list { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; min-height: 0; }
+.clip { position: relative; display: flex; gap: 9px; align-items: center; padding: 7px 8px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; }
+.clip + .clip { margin-top: 2px; }
+.clip:hover { background: var(--panel-2); }
+.clip.active { background: var(--panel-3); border-color: rgba(255, 201, 64, .45); }
+.clip .poster { width: 64px; height: 38px; flex: none; border-radius: 5px; background: #000; overflow: hidden; display: grid; place-items: center; color: var(--faint); }
+.clip .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.clip .poster svg { width: 18px; height: 18px; }
+.clip .poster .spinner { width: 16px; height: 16px; border-width: 2px; }
+.clip .info { min-width: 0; flex: 1; }
+.clip .name { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip .meta { color: var(--faint); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.clip .meta.trimmed { color: var(--accent); }
+.clip.error .meta { color: var(--danger); }
+.clip .badge { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; background: var(--success); color: #062016; }
+.clip .badge svg { width: 11px; height: 11px; stroke-width: 3; }
+.clip .badge.err { background: var(--danger); color: #fff; }
+.clip .remove { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px; background: var(--panel-3); color: var(--muted); cursor: pointer; opacity: 0; }
+.clip:hover .remove { opacity: 1; }
+.clip .remove:hover { background: var(--panel-3); color: var(--danger); }
+.clip .remove svg { width: 14px; height: 14px; }
+.clips-foot { padding: 10px 12px 14px; border-top: 1px solid var(--line); }
+.all-summary { margin-top: 8px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+#btn-export-all { margin-top: 8px; }
+#m-list { list-style: none; margin: 16px 0 0; padding: 0; max-height: 240px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 10px; }
+#m-list li { display: flex; gap: 9px; align-items: flex-start; padding: 8px 12px; font-size: 12.5px; }
+#m-list li + li { border-top: 1px solid var(--line); }
+#m-list li svg { width: 15px; height: 15px; margin-top: 1px; }
+#m-list li.ok svg { color: var(--success); }
+#m-list li.err svg { color: var(--danger); }
+#m-list li.wait svg { color: var(--faint); }
+#m-list li.now svg { color: var(--accent); }
+#m-list .t { min-width: 0; flex: 1; }
+#m-list .n { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#m-list .d { color: var(--muted); overflow-wrap: anywhere; }
 #stage { position: relative; background: #000; min-height: 0; overflow: hidden; display: grid; place-items: center; }
 #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
 body.no-video #video, body.audio-only #video { visibility: hidden; }

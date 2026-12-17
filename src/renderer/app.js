@@ -3,6 +3,7 @@ import { formatTime, formatLength, parseTime } from '../shared/time.js';
 import * as M from '../shared/edit-model.js';
 import { FORMATS, CODEC_LABELS, QUALITIES, RESOLUTIONS } from '../shared/formats.js';
 import { MIN_OPACITY, clampOpacity } from '../shared/opacity.js';
+import { exportName } from '../shared/naming.js';
 
 const vt = window.vt;
 const $ = (id) => document.getElementById(id);
@@ -24,6 +25,15 @@ const S = {
 };
 const history = { undo: [], redo: [] };
 const settings = loadSettings();
+
+// Every video in the list. The one in the editor is `active`; its edit,
+// undo history, view and thumbnails live in S / history / the thumbnail
+// cache while it's open, and are put back on the item when another opens.
+const items = [];
+let active = null;
+let nextKey = 1;
+let batch = null; // a running "Export all"
+let selfTestMode = false;
 
 // ================================================================ helpers
 
@@ -96,41 +106,131 @@ function saveSettings() {
 
 async function chooseAndOpen() {
   if (S.exporting) return;
-  const file = await vt.chooseVideo();
-  if (file) openVideo(file);
+  const files = await vt.chooseVideos();
+  if (files?.length) addVideos(files);
 }
 
-async function openVideo(filePath) {
-  if (!filePath || S.exporting) return;
-  if (S.ready && history.undo.length && !confirm('Open another video?\n\nThe cuts you made to this one will be lost.')) return;
-  stopPreview();
-  video.pause();
-  const hadVideo = Boolean(S.video);
-  const wasReady = S.ready;
-  S.ready = false;
-  render();
-  document.body.classList.remove('no-video');
-  showOverlay({ text: 'Opening…' });
-  let desc;
+/** Adds videos (files, or folders of them) to the list. The first one opens if nothing is open yet. */
+async function addVideos(paths) {
+  if (!paths?.length || S.exporting) return;
+  let files = [];
   try {
-    desc = await vt.load(filePath);
-  } catch (err) {
-    hideOverlay();
-    if (!hadVideo) document.body.classList.add('no-video');
-    S.ready = wasReady;
-    render();
-    toast(err.message, 'error');
+    files = await vt.expand(paths);
+  } catch {
+    files = [];
+  }
+  if (!files.length) {
+    toast('No videos found there.', 'error');
     return;
   }
+  const fresh = [];
+  for (const p of files) {
+    if (items.some((it) => it.path === p)) continue;
+    const item = {
+      key: nextKey++, path: p, name: p.split(/[\\/]/).pop(), status: 'loading', error: '', desc: null,
+      edit: null, undo: [], redo: [], view: null, time: 0, usingProxy: false, proxyUrl: null, thumbs: null, poster: null, result: null,
+    };
+    items.push(item);
+    fresh.push(item);
+  }
+  if (!fresh.length) {
+    activate(items.find((it) => it.path === files[0]));
+    toast(files.length === 1 ? 'That video is already in the list.' : 'Those videos are already in the list.');
+    return;
+  }
+  document.body.classList.remove('no-items');
+  renderClips();
+  if (fresh.length > 1) toast(`Added ${fresh.length} videos`);
+  for (const item of fresh) {
+    try {
+      item.desc = await vt.load(item.path);
+      item.name = item.desc.name;
+      item.status = 'ready';
+    } catch (err) {
+      item.status = 'error';
+      item.error = err.message;
+    }
+    if (!items.includes(item)) { // removed while it was loading
+      if (item.desc) vt.closeVideo(item.desc.id);
+      continue;
+    }
+    renderClips();
+    if (item.status === 'ready') {
+      loadPoster(item);
+      if (!active) activate(item);
+    } else if (fresh.length === 1) {
+      toast(item.error, 'error');
+    }
+  }
+  setupExportOptions();
+  renderExportPanel();
+}
 
+/** A small picture for the list. */
+async function loadPoster(item, attempt = 0) {
+  if (!item.desc?.info.video || item.poster) return;
+  const t = Math.min(item.desc.info.duration / 3, 3);
+  const url = await vt.thumb(item.desc.id, t, 76).catch(() => null);
+  if (url) {
+    item.poster = url;
+    renderClips();
+  } else if (attempt < 4 && items.includes(item)) {
+    setTimeout(() => loadPoster(item, attempt + 1), 1500); // the timeline's thumbnails went first
+  }
+}
+
+/** Puts the open video's edit, history and view back on its item. */
+function stash() {
+  if (!active) return;
+  active.edit = S.edit;
+  active.undo = history.undo;
+  active.redo = history.redo;
+  if (S.ready) {
+    active.view = { ...S.view };
+    active.time = now();
+  }
+  active.thumbs = { cache: thumbCache, times: cachedTimes };
+}
+
+/** Opens a video from the list in the editor, exactly as it was left. */
+function activate(item) {
+  if (!item || item === active || S.exporting) return;
+  if (item.status !== 'ready') {
+    if (item.status === 'error') toast(item.error, 'error');
+    return;
+  }
+  stash();
+  stopPreview();
+  video.pause();
+  clearTimeout(loadTimer);
+  active = item;
+  const desc = item.desc;
   S.video = desc;
   S.ready = false;
   S.usingProxy = false;
-  S.edit = null;
+  S.edit = item.edit;
   S.fps = desc.info.video?.fps || 30;
-  history.undo = [];
-  history.redo = [];
-  resetThumbs();
+  history.undo = item.undo;
+  history.redo = item.redo;
+  thumbsWanted = new Set();
+  thumbGen++;
+  vt.cancelThumbs();
+  $('thumbs').replaceChildren();
+  thumbCache = item.thumbs?.cache ?? new Map();
+  cachedTimes = item.thumbs?.times ?? [];
+  showFileInfo(desc);
+  document.body.classList.remove('no-video');
+  setupExportOptions();
+  render();
+  if (item.proxyUrl) {
+    S.usingProxy = true;
+    showOverlay({ text: 'Loading…' });
+    attachSource(item.proxyUrl);
+  } else if (desc.playable) playDirect();
+  else useProxy();
+}
+
+function showFileInfo(desc) {
   document.title = `${desc.name} — Video Trimmer`;
   document.body.classList.toggle('audio-only', !desc.info.video);
   $('file-name').textContent = desc.name;
@@ -142,11 +242,126 @@ async function openVideo(filePath) {
     formatLength(desc.info.duration),
     formatBytes(desc.size),
   ].filter(Boolean).join(' · ');
-  setupExportOptions();
-  render();
+}
 
-  if (desc.playable) playDirect();
-  else useProxy();
+/** Nothing open in the editor (the list is empty, or nothing in it can be opened). */
+function clearEditor() {
+  stopPreview();
+  video.pause();
+  clearTimeout(loadTimer);
+  active = null;
+  S.video = null;
+  S.ready = false;
+  S.edit = null;
+  history.undo = [];
+  history.redo = [];
+  video.removeAttribute('src');
+  video.load();
+  hideOverlay();
+  document.title = 'Video Trimmer';
+  document.body.classList.add('no-video');
+  render();
+}
+
+async function removeItem(item) {
+  if (!item || S.exporting) return;
+  const edited = (item === active ? history.undo.length : item.undo.length) > 0;
+  if (edited && !selfTestMode && !confirm(`Remove “${item.name}” from the list?\n\nThe cuts you made to it will be lost.`)) return;
+  const i = items.indexOf(item);
+  if (i < 0) return;
+  items.splice(i, 1);
+  if (item.desc) vt.closeVideo(item.desc.id);
+  if (item === active) {
+    active = null;
+    const next = [...items.slice(i), ...items.slice(0, i).reverse()].find((it) => it.status === 'ready');
+    if (next) activate(next);
+    else clearEditor();
+  }
+  document.body.classList.toggle('no-items', !items.length);
+  renderClips();
+  setupExportOptions();
+  renderExportPanel();
+}
+
+/** The previous (-1) or next (+1) video in the list that can be opened. */
+function stepVideo(dir) {
+  if (!items.length) return;
+  const i = Math.max(0, items.indexOf(active));
+  for (let k = 1; k < items.length; k++) {
+    const it = items[(i + dir * k + items.length * k) % items.length];
+    if (it.status === 'ready') {
+      activate(it);
+      return;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- the video list
+
+/** What a video's edit keeps: { kept, total, parts, untouched }. */
+function editSummary(item) {
+  const edit = item === active ? S.edit : item.edit;
+  const total = item.desc?.info.duration ?? 0;
+  if (!edit) return { kept: total, total, parts: 1, untouched: true };
+  const ranges = M.keptRanges(edit);
+  return { kept: M.totalLength(ranges), total: edit.duration, parts: ranges.length, untouched: M.isUntouched(edit) };
+}
+
+function renderClips() {
+  const list = $('clip-list');
+  $('clip-count').textContent = items.length ? String(items.length) : '';
+  const nodes = items.map((item) => {
+    let li = list.querySelector(`[data-key="${item.key}"]`);
+    if (!li) {
+      li = el('li', { class: 'clip', dataset: { key: item.key } },
+        el('div', { class: 'poster' }),
+        el('div', { class: 'info' }, el('div', { class: 'name' }), el('div', { class: 'meta' })));
+      const remove = el('button', { class: 'remove', title: 'Remove from the list' }, icon('close'));
+      remove.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        removeItem(item);
+      });
+      li.append(remove);
+      li.addEventListener('click', () => activate(item));
+    }
+    li.classList.toggle('active', item === active);
+    li.classList.toggle('error', item.status === 'error');
+    li.title = item.status === 'error' ? `${item.path}\n${item.error}` : item.path;
+    li.querySelector('.name').textContent = item.name;
+
+    const poster = li.querySelector('.poster');
+    const want = item.status === 'loading' ? 'spinner' : item.poster ? item.poster : item.desc && !item.desc.info.video ? 'music' : 'film';
+    if (poster.dataset.show !== want) {
+      poster.dataset.show = want;
+      if (want === 'spinner') poster.replaceChildren(el('div', { class: 'spinner' }));
+      else if (want === 'music' || want === 'film') poster.replaceChildren(icon(want));
+      else poster.replaceChildren(el('img', { src: want, alt: '', draggable: 'false' }));
+    }
+
+    const meta = li.querySelector('.meta');
+    meta.classList.remove('trimmed');
+    if (item.status === 'loading') meta.textContent = 'Opening…';
+    else if (item.status === 'error') meta.textContent = 'Can’t be opened';
+    else {
+      const sum = editSummary(item);
+      if (sum.untouched) meta.textContent = `${formatLength(sum.total)} · not trimmed`;
+      else if (!sum.parts) meta.textContent = 'Everything removed';
+      else {
+        meta.textContent = `${formatLength(sum.kept)} / ${formatLength(sum.total)}${sum.parts > 1 ? ` · ${sum.parts} parts` : ''}`;
+        meta.title = `${formatLength(sum.kept)} kept of ${formatLength(sum.total)}${sum.parts > 1 ? `, in ${sum.parts} parts joined together` : ''}`;
+        meta.classList.add('trimmed');
+      }
+    }
+
+    li.querySelector('.badge')?.remove();
+    if (item.result) {
+      const badge = el('span', { class: `badge${item.result.ok ? '' : ' err'}`, title: item.result.ok ? `Exported: ${item.result.output}` : `Export failed: ${item.result.error}` },
+        icon(item.result.ok ? 'check' : 'close'));
+      li.append(badge);
+    }
+    return li;
+  });
+  list.replaceChildren(...nodes);
 }
 
 let loadTimer = null;
@@ -176,11 +391,13 @@ function onMetadata() {
   const probed = S.video.info.duration;
   const own = video.duration;
   const dur = !S.usingProxy && Number.isFinite(own) && own > 0 && Math.abs(own - probed) < 1.5 ? own : probed;
-  S.edit = M.createEdit(dur);
-  S.view = { start: 0, len: S.edit.duration };
+  // A video opened before keeps its cuts, zoom and playhead.
+  S.edit = active?.edit ?? M.createEdit(dur);
+  if (active) active.edit = S.edit;
+  S.view = active?.view ?? { start: 0, len: S.edit.duration };
   S.ready = true;
   hideOverlay();
-  video.currentTime = 0;
+  video.currentTime = active?.time ?? 0;
   render();
 }
 
@@ -205,6 +422,8 @@ async function useProxy() {
   });
   try {
     const url = await vt.proxy(id);
+    const owner = items.find((it) => it.desc?.id === id);
+    if (owner) owner.proxyUrl = url; // switching back to it later needs no new copy
     if (S.video?.id === id) attachSource(url);
   } catch (err) {
     if (S.video?.id === id) showOverlay({ text: 'This video can’t be previewed.', sub: err.message, error: true });
@@ -436,6 +655,7 @@ function render() {
   renderTimeline();
   renderSidebar();
   renderToolbar();
+  renderClips();
 }
 
 function renderToolbar() {
@@ -642,7 +862,7 @@ function rulerLabel(t, step) {
 
 // ---------------------------------------------------------------- thumbnails
 
-const thumbCache = new Map(); // "time" → data URL
+let thumbCache = new Map(); // "time" → data URL (the open video's)
 let cachedTimes = []; // sorted
 let thumbsWanted = new Set();
 let thumbTimer = null;
@@ -845,8 +1065,10 @@ for (const [id, which] of [['in-start', 'in'], ['in-end', 'out']]) {
 
 function setupExportOptions() {
   const info = S.video?.info ?? { video: { displayWidth: 0, displayHeight: 0 }, audio: [] };
+  // The settings apply to every video in the list ("Export all").
+  const anyVideo = Boolean(info.video) || items.some((it) => it.desc?.info.video);
   const fmt = $('sel-format');
-  const formats = Object.entries(FORMATS).filter(([, f]) => (info.video ? true : f.codecs.length === 0));
+  const formats = Object.entries(FORMATS).filter(([, f]) => (anyVideo ? true : f.codecs.length === 0));
   fmt.replaceChildren(...formats.map(([key, f]) => el('option', { value: key }, f.label)));
   if (!formats.some(([key]) => key === settings.format)) settings.format = formats[0][0];
   fmt.value = settings.format;
@@ -854,7 +1076,8 @@ function setupExportOptions() {
   $('sel-quality').replaceChildren(...Object.entries(QUALITIES).map(([k, label]) => el('option', { value: k }, label)));
   $('sel-quality').value = settings.quality;
 
-  const short = info.video ? Math.min(info.video.displayWidth, info.video.displayHeight) : 0;
+  const shortSide = (v) => (v ? Math.min(v.displayWidth, v.displayHeight) : 0);
+  const short = Math.max(shortSide(info.video), ...items.map((it) => shortSide(it.desc?.info.video)));
   const sizes = RESOLUTIONS.filter((r) => r < short);
   $('sel-res').replaceChildren(
     el('option', { value: '0' }, info.video?.displayWidth ? `Original (${info.video.displayWidth}×${info.video.displayHeight})` : 'Original'),
@@ -926,6 +1149,21 @@ function renderExportPanel() {
         ? M.isUntouched(S.edit) ? 'The whole video' : 'One continuous part'
         : `${ranges.length} parts joined together`;
   $('btn-export').disabled = !S.ready || !ranges.length || S.exporting;
+
+  // Several videos: "Export all" next to "Export this video".
+  const multi = items.length > 1;
+  const ready = items.filter((it) => it.status === 'ready');
+  $('btn-export').classList.toggle('primary', !multi);
+  $('btn-export').querySelector('span').textContent = multi ? 'Export this video' : 'Export video';
+  $('btn-export-all').hidden = !multi;
+  $('btn-export-all').disabled = S.exporting || !ready.some((it) => editSummary(it).parts > 0);
+  $('btn-export-all').querySelector('span').textContent = `Export all ${ready.length} videos`;
+  $('all-summary').hidden = !multi;
+  if (multi) {
+    const total = ready.reduce((sum, it) => sum + editSummary(it).kept, 0);
+    const loading = items.filter((it) => it.status === 'loading').length;
+    $('all-summary').textContent = `${formatTime(total)} in total${loading ? ` · ${loading} still opening` : ''}`;
+  }
 }
 
 $('mode-toggle').addEventListener('click', (e) => {
@@ -987,7 +1225,8 @@ async function doExport() {
     result = { ok: false, error: err.message };
   }
   S.exporting = false;
-  renderExportPanel();
+  if (active && !result.cancelled) active.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
+  render();
   if (result.ok) showExportModal('done', result);
   else if (result.cancelled) hideModal();
   else showExportModal('error', result);
@@ -1000,6 +1239,7 @@ function showExportModal(state, data = {}) {
   const iconBox = $('m-icon');
   const actions = $('m-actions');
   $('m-error').hidden = true;
+  $('m-list').hidden = true;
   $('m-progress').hidden = state !== 'running';
   $('m-meta').hidden = state !== 'running';
   const fileName = (p) => p.split(/[\\/]/).pop();
@@ -1043,7 +1283,163 @@ function hideModal() {
   $('modal').hidden = true;
 }
 
+// ================================================================ export all
+
+/**
+ * Exports every video in the list, one after another, into one folder
+ * with the current export settings. Nothing is overwritten: names get a
+ * number when taken. One video failing doesn't stop the others.
+ */
+async function exportAll({ folder: given } = {}) {
+  if (S.exporting) return;
+  stash();
+  const ready = items.filter((it) => it.status === 'ready');
+  const jobs = ready.map((item) => {
+    const edit = item.edit ?? M.createEdit(item.desc.info.duration); // never opened: the whole video
+    const ranges = M.keptRanges(edit);
+    return { item, ranges, length: M.totalLength(ranges) };
+  });
+  const todo = jobs.filter((j) => j.ranges.length);
+  const skipped = jobs.filter((j) => !j.ranges.length);
+  if (!todo.length) {
+    toast('Every video has everything removed. Restore a section first.');
+    return;
+  }
+  const notOpened = todo.filter((j) => !j.item.edit).length;
+  if (!selfTestMode && (skipped.length || notOpened)) {
+    const lines = [];
+    if (skipped.length) lines.push(`${skipped.length} video${skipped.length > 1 ? 's have' : ' has'} everything removed and will be skipped.`);
+    if (notOpened) lines.push(`${notOpened} video${notOpened > 1 ? 's were' : ' was'} never opened and will be exported whole.`);
+    if (!confirm(`Export ${todo.length} video${todo.length > 1 ? 's' : ''}?
+
+${lines.join('\n')}`)) return;
+  }
+  const first = todo[0].item.path;
+  const folder = given ?? (await vt.chooseFolder(first.slice(0, Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\')))));
+  if (!folder) return;
+
+  video.pause();
+  stopPreview();
+  const choice = exportChoice();
+  S.exporting = true;
+  batch = { folder, jobs: todo, index: 0, done: 0, total: todo.reduce((s, j) => s + j.length, 0) || 1, results: [], cancelled: false, started: performance.now() };
+  render();
+  showBatchModal('running');
+  for (let n = 0; n < todo.length && !batch.cancelled; n++) {
+    const job = todo[n];
+    batch.index = n;
+    batch.fileProgress = 0;
+    const ext = choice.mode === 'fast' ? job.item.desc.ext : FORMATS[choice.format].ext;
+    let result;
+    try {
+      const output = await vt.exportTarget(folder, exportName(job.item.desc.name, ext));
+      job.output = output;
+      showBatchModal('running');
+      if (selfTestMode && n === 1) await vt.snapshot('exporting');
+      result = await vt.startExport({ id: job.item.desc.id, output, ranges: job.ranges, ...choice });
+    } catch (err) {
+      result = { ok: false, error: err.message };
+    }
+    if (result.cancelled) {
+      batch.cancelled = true;
+      break;
+    }
+    job.result = result;
+    job.item.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
+    batch.results.push({ job, ...result });
+    batch.done += job.length;
+    renderClips();
+  }
+  S.exporting = false;
+  render();
+  showBatchModal('done');
+  lastBatch = batch;
+  batch = null;
+}
+let lastBatch = null;
+
+const fileName = (p) => p.split(/[\\/]/).pop();
+
+function showBatchModal(state) {
+  const b = batch;
+  $('modal').hidden = false;
+  $('m-error').hidden = true;
+  const running = state === 'running';
+  $('m-progress').hidden = !running;
+  $('m-meta').hidden = !running;
+  const iconBox = $('m-icon');
+  const actions = $('m-actions');
+  const count = b.jobs.length;
+
+  // One row per video: done, failed, running now, or waiting.
+  $('m-list').hidden = false;
+  $('m-list').replaceChildren(...b.jobs.map((job, n) => {
+    const r = job.result;
+    const cls = r ? (r.ok ? 'ok' : 'err') : running && n === b.index ? 'now' : 'wait';
+    const detail = r
+      ? r.ok ? `${fileName(r.output)} · ${formatBytes(r.size)}` : (r.error || 'Failed').split('\n').pop()
+      : running && n === b.index ? 'Exporting…' : b.cancelled ? 'Not exported' : 'Waiting';
+    return el('li', { class: cls }, icon(cls === 'ok' ? 'check' : cls === 'err' ? 'alert' : cls === 'now' ? 'export' : 'film'),
+      el('div', { class: 't' }, el('div', { class: 'n' }, job.item.name), el('div', { class: 'd' }, detail)));
+  }));
+
+  if (running) {
+    iconBox.className = 'modal-icon';
+    iconBox.replaceChildren(el('div', { class: 'spinner' }));
+    $('m-title').textContent = `Exporting ${b.index + 1} of ${count}…`;
+    $('m-text').textContent = `Into ${b.folder}`;
+    actions.replaceChildren(el('button', {
+      class: 'btn',
+      onclick: () => {
+        b.cancelled = true;
+        vt.cancelExport();
+      },
+    }, 'Cancel'));
+    updateBatchProgress();
+    return;
+  }
+  const ok = b.results.filter((r) => r.ok).length;
+  const failed = b.results.filter((r) => !r.ok).length;
+  iconBox.className = `modal-icon ${failed || b.cancelled ? 'err' : 'ok'}`;
+  iconBox.replaceChildren(icon(failed || b.cancelled ? 'alert' : 'check'));
+  $('m-title').textContent = b.cancelled
+    ? `Stopped: ${ok} of ${count} exported`
+    : failed ? `${ok} of ${count} videos exported` : count === 1 ? 'Your video is ready' : `All ${count} videos are ready`;
+  const took = formatLength((performance.now() - b.started) / 1000);
+  $('m-text').textContent = failed
+    ? `${failed} didn’t work (see below). Try Precise mode for those. Took ${took}.`
+    : `Saved in ${b.folder} · took ${took}`;
+  const revealLabel = isMac() ? 'Show in Finder' : 'Show in folder';
+  actions.replaceChildren(
+    el('button', { class: 'btn', onclick: () => vt.openPath(b.folder) }, revealLabel),
+    el('button', { class: 'btn primary', onclick: hideModal }, 'Done'),
+  );
+  actions.lastChild.focus();
+}
+
+function updateBatchProgress() {
+  const b = batch;
+  if (!b) return;
+  const job = b.jobs[b.index];
+  const overall = Math.min(1, (b.done + (b.fileProgress || 0) * (job?.length || 0)) / b.total);
+  const pct = Math.floor(overall * 100);
+  $('m-bar').style.width = `${pct}%`;
+  $('m-percent').textContent = `${pct}% of all`;
+  const elapsed = (performance.now() - b.started) / 1000;
+  if (overall > 0.02 && elapsed > 1.5) {
+    const left = (elapsed * (1 - overall)) / overall;
+    $('m-eta').textContent = left < 60 ? `About ${Math.max(1, Math.round(left))} s left` : `About ${Math.round(left / 60)} min left`;
+  } else {
+    $('m-eta').textContent = 'Starting…';
+  }
+}
+
 vt.on('export:progress', ({ progress }) => {
+  if (batch) {
+    batch.fileProgress = progress;
+    updateBatchProgress();
+    return;
+  }
   const pct = Math.floor(progress * 100);
   $('m-bar').style.width = `${pct}%`;
   $('m-percent').textContent = `${pct}%`;
@@ -1203,6 +1599,8 @@ on('btn-mute', toggleMute);
 on('btn-zoom-in', () => zoomBy(1 / 1.6));
 on('btn-zoom-out', () => zoomBy(1.6));
 on('btn-export', doExport);
+on('btn-export-all', () => exportAll());
+on('btn-add', chooseAndOpen);
 on('btn-shortcuts', showShortcuts);
 on('btn-close-shortcuts', () => ($('shortcuts').hidden = true));
 $('shortcuts').addEventListener('click', (e) => {
@@ -1248,8 +1646,11 @@ const SHORTCUTS = () => [
   ['Zoom timeline in / out', ['+', '−']],
   ['Show whole timeline', isMac() ? ['⌘', '0'] : ['Ctrl', '0']],
   ['Mute', ['M']],
-  ['Open a video', isMac() ? ['⌘', 'O'] : ['Ctrl', 'O']],
-  ['Export', isMac() ? ['⌘', 'E'] : ['Ctrl', 'E']],
+  ['Add videos', isMac() ? ['⌘', 'O'] : ['Ctrl', 'O']],
+  ['Previous / next video', isMac() ? ['⌘', '↑ ↓'] : ['Ctrl', '↑ ↓']],
+  ['Remove video from the list', isMac() ? ['⌘', '⌫'] : ['Ctrl', 'Backspace']],
+  ['Export this video', isMac() ? ['⌘', 'E'] : ['Ctrl', 'E']],
+  ['Export all videos', isMac() ? ['⇧', '⌘', 'E'] : ['Ctrl', 'Shift', 'E']],
   ['Zoom with the mouse', [isMac() ? '⌘' : 'Ctrl', 'scroll']],
 ];
 function showShortcuts() {
@@ -1310,6 +1711,10 @@ vt.on('menu', (action) => {
   switch (action) {
     case 'open': chooseAndOpen(); break;
     case 'export': doExport(); break;
+    case 'export-all': if (items.length > 1) exportAll(); else doExport(); break;
+    case 'prev-video': if (!typing) stepVideo(-1); break;
+    case 'next-video': if (!typing) stepVideo(1); break;
+    case 'remove-video': if (!typing) removeItem(active); break;
     case 'undo': typing ? document.execCommand('undo') : undo(); break;
     case 'redo': typing ? document.execCommand('redo') : redo(); break;
     case 'zoom-in': zoomBy(1 / 1.6); break;
@@ -1319,7 +1724,7 @@ vt.on('menu', (action) => {
     default:
   }
 });
-vt.on('open-file', (file) => openVideo(file));
+vt.on('open-file', (file) => addVideos([file]));
 
 // Window opacity (top bar). The main process applies it live and saves it on release.
 const opacityInput = $('opacity');
@@ -1354,21 +1759,98 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   document.body.classList.remove('dragging');
-  const file = e.dataTransfer?.files?.[0];
-  if (!file || S.exporting) return;
-  const p = vt.pathForFile(file);
-  if (p) openVideo(p);
+  if (S.exporting) return;
+  const paths = [...(e.dataTransfer?.files || [])].map((f) => vt.pathForFile(f)).filter(Boolean);
+  if (paths.length) addVideos(paths);
 });
 
 S.platform = vt.platform;
 document.body.classList.add(S.platform === 'darwin' ? 'mac' : 'win');
 if (settings.muted) setIcon($('btn-mute'), 'mute');
+document.body.classList.add('no-items');
 setupExportOptions();
 render();
-vt.ready().then(({ file, opacity }) => {
+vt.ready().then(({ files, opacity, selfTest }) => {
   showOpacity(clampOpacity(opacity));
-  if (file) openVideo(file);
+  if (selfTest) runSelfTest({ ...selfTest, files });
+  else if (files?.length) addVideos(files);
 });
 
 // For automated checks.
-window.__vt = { S, M, openVideo, seek, split, markIn, markOut, toggleRemoveCurrent, togglePreview, render };
+window.__vt = { S, M, items, addVideos, activate, removeItem, exportAll, seek, split, markIn, markOut, toggleRemoveCurrent, togglePreview, render };
+
+// ================================================================ self-test (VT_SELFTEST)
+
+/**
+ * Adds every video in the test folder, trims each one (1 s off both ends;
+ * every second video also loses its middle fifth), checks that switching
+ * back keeps the cuts, removes one video, then exports all of them.
+ */
+async function runSelfTest({ out, files }) {
+  selfTestMode = true;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (fn, ms) => {
+    const t0 = Date.now();
+    while (!fn()) {
+      if (Date.now() - t0 > ms) return false;
+      await wait(100);
+    }
+    return true;
+  };
+  const report = { ok: true, steps: [] };
+  const step = (name, pass, extra = {}) => {
+    report.steps.push({ name, pass, ...extra });
+    if (!pass) report.ok = false;
+  };
+  addVideos(files);
+  await until(() => items.length && items.every((it) => it.status !== 'loading'), 120000);
+  step('all videos added', items.length > 1 && items.every((it) => it.status === 'ready'), { count: items.length, names: items.map((it) => it.name) });
+
+  const expected = new Map();
+  for (const [n, item] of items.entries()) {
+    activate(item);
+    const ok = await until(() => S.ready && active === item, 60000);
+    if (!ok) {
+      step(`open ${item.name}`, false);
+      continue;
+    }
+    const d = S.edit.duration;
+    commit((e) => M.setIn(e, 1));
+    commit((e) => M.setOut(e, d - 1));
+    if (n % 2 === 1) {
+      commit((e) => M.splitAt(e, d * 0.4));
+      commit((e) => M.splitAt(e, d * 0.6));
+      commit((e) => M.setRemoved(e, M.segmentIndexAt(e, d * 0.5), true));
+    }
+    expected.set(item, M.totalLength(M.keptRanges(S.edit)));
+  }
+
+  // Back to the first video: its cuts, and the second one's, must still be there.
+  const [a, b2] = items;
+  activate(a);
+  await until(() => S.ready && active === a, 60000);
+  step('switching back keeps the cuts', Math.abs(M.totalLength(M.keptRanges(S.edit)) - expected.get(a)) < 0.01 && history.undo.length === 2,
+    { kept: M.totalLength(M.keptRanges(S.edit)), undo: history.undo.length });
+  await vt.snapshot('editor');
+  activate(b2);
+  await until(() => S.ready && active === b2, 60000);
+  await vt.snapshot('editor-second');
+  activate(a);
+  await until(() => S.ready && active === a, 60000);
+  step('other video keeps its removed part', b2.edit && M.keptRanges(b2.edit).length === 2, { parts: b2.edit ? M.keptRanges(b2.edit).length : 0 });
+
+  // Remove the last video from the list.
+  const last = items[items.length - 1];
+  await removeItem(last);
+  step('remove a video', !items.includes(last) && items.length >= 2, { left: items.length });
+
+  // Export all, quickly (Precise, MP4 H.264, smaller files), into the test folder.
+  Object.assign(settings, { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'small', resolution: 0, includeAudio: true });
+  await exportAll({ folder: out });
+  await vt.snapshot('done');
+  report.exports = (lastBatch?.results || []).map((r) => ({
+    name: r.job.item.name, ok: r.ok, output: r.output, size: r.size, expected: Math.round(r.job.length * 1000) / 1000, error: r.error,
+  }));
+  step('export all', report.exports.length === items.length && report.exports.every((r) => r.ok), { exported: report.exports.length });
+  vt.selfTestReport(report);
+}

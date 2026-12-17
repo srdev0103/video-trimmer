@@ -24,7 +24,7 @@ adds Start-menu and desktop shortcuts. Uninstall it from **Settings → Apps**.
 
 ## How to cut a video
 
-1. **Open the video.** Drag it onto the window, click **Choose a video**, or
+1. **Open the video.** Drag it onto the window, click **Choose videos**, or
    press ⌘O / Ctrl+O. On a Mac you can also right-click a video in Finder →
    **Open With → Video Trimmer**.
 2. **Set the start and end.** Drag the yellow handles at the ends of the
@@ -36,6 +36,24 @@ adds Start-menu and desktop shortcuts. Uninstall it from **Settings → Apps**.
    striped. Do this as many times as you like; **⌘Z / Ctrl+Z** undoes.
 4. **Preview and export.** Press **Preview result** (or **P**) to watch only the
    parts you keep. Then choose the export settings and click **Export video**.
+
+### Several videos at once
+
+1. **Add them all.** Drop several videos, or a whole folder, onto the window,
+   or pick several in **Add videos** (⌘O / Ctrl+O). They appear in the
+   **Videos** list on the left, with a thumbnail and what each will export.
+2. **Trim each one.** Click a video in the list (or press ⌘↑ / ⌘↓,
+   Ctrl+↑ / Ctrl+↓) to open it. Each video keeps its own start, end, removed
+   parts and undo history, so you can switch back and forth freely. A video you
+   never open is exported whole.
+3. **Export all.** Click **Export all N videos** (⇧⌘E / Ctrl+Shift+E), choose a
+   folder, and every video is exported there one after another with the export
+   settings below, as "*name* (trimmed).mp4". Existing files are never replaced:
+   a number is added instead. If one video fails, the others still export, and
+   the summary shows what happened to each. **Export this video** still exports
+   just the open one.
+
+Remove a video from the list with the × on its row (or ⌘⌫ / Ctrl+Backspace).
 
 ### Export settings
 
@@ -68,7 +86,10 @@ original file at full quality.
 | Delete | Remove or restore the section under the playhead |
 | + / − | Zoom the timeline (or ⌘/Ctrl + scroll) |
 | ⌘Z / Ctrl+Z | Undo (⇧⌘Z / Ctrl+Y redo) |
-| ⌘E / Ctrl+E | Export |
+| ⌘E / Ctrl+E | Export this video |
+| ⇧⌘E / Ctrl+Shift+E | Export all videos |
+| ⌘↑ ⌘↓ / Ctrl+↑ Ctrl+↓ | Previous / next video in the list |
+| ⌘⌫ / Ctrl+Backspace | Remove the open video from the list |
 
 Double-click a white split marker to remove it, or drag it to move it.
 
@@ -110,6 +131,10 @@ To work on the app:
 npm install         # also fetches ffmpeg for this computer into vendor/
 npm start           # run it
 npm test            # unit tests + real ffmpeg exports on generated clips
+VT_SELFTEST=/folder/of/videos VT_SELFTEST_OUT=/output/folder npx electron .
+                    # end-to-end: adds the videos in a hidden window, trims each,
+                    # exports them all, prints a JSON report (VT_SNAPSHOT=/folder
+                    # also saves pictures of the screens)
 ```
 
 Set `VIDEO_TRIMMER_FFMPEG=/path/to/ffmpeg` to use a different ffmpeg.
