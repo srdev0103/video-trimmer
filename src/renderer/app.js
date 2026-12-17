@@ -1,7 +1,7 @@
 // Video Trimmer — the window.
 import { formatTime, formatLength, parseTime } from '../shared/time.js';
 import * as M from '../shared/edit-model.js';
-import { FORMATS, CODEC_LABELS, QUALITIES, RESOLUTIONS } from '../shared/formats.js';
+import { FORMATS, CODEC_LABELS, QUALITIES, RESOLUTIONS, canCutLosslessly } from '../shared/formats.js';
 import { MIN_OPACITY, clampOpacity } from '../shared/opacity.js';
 import { exportName } from '../shared/naming.js';
 
@@ -1115,6 +1115,15 @@ function exportChoice() {
   };
 }
 
+/**
+ * The export choice for one video. TV recordings and DVD files can't be cut
+ * losslessly without the sound drifting, so "Fast" becomes Precise for them.
+ */
+function modeFor(desc, choice) {
+  if (choice.mode !== 'fast' || canCutLosslessly(desc.info)) return choice;
+  return { ...choice, mode: 'precise' };
+}
+
 function renderExportPanel() {
   const info = S.video?.info;
   const fast = settings.mode === 'fast';
@@ -1123,11 +1132,14 @@ function renderExportPanel() {
     b.classList.toggle('active', on);
     b.setAttribute('aria-checked', String(on));
   }
+  const lossless = !S.video || canCutLosslessly(S.video.info);
   $('mode-help').textContent = fast
-    ? 'Copies the original video without re-encoding: very quick and no quality loss. Each cut moves to the nearest keyframe, so a part can start up to a few seconds earlier than you set.'
+    ? lossless
+      ? 'Copies the original video without re-encoding: very quick and no quality loss. Each cut moves to the nearest keyframe, so a part can start up to a few seconds earlier than you set.'
+      : 'This video is a TV or DVD recording, which can’t be cut losslessly without the sound drifting from the picture. It will be exported precisely (re-encoded) with the settings below.'
     : 'Cuts exactly on the frames you chose. The video is re-encoded, which takes a little longer.';
-  $('precise-options').hidden = fast;
-  $('fast-options').hidden = !fast;
+  $('precise-options').hidden = fast && lossless;
+  $('fast-options').hidden = !fast || !lossless;
   if (S.video) $('fast-format').textContent = `Same as the original (.${S.video.ext})`;
 
   const f = FORMATS[settings.format];
@@ -1223,7 +1235,7 @@ async function doExport() {
   }
   video.pause();
   stopPreview();
-  const choice = exportChoice();
+  const choice = modeFor(S.video, exportChoice());
   const ext = choice.mode === 'fast' ? S.video.ext : FORMATS[choice.format].ext;
   const base = S.video.name.replace(/\.[^.]+$/, '');
   const output = await vt.chooseOutput({ defaultName: `${base} (trimmed).${ext}`, ext, sourcePath: S.video.path });
@@ -1472,7 +1484,8 @@ ${lines.join('\n')}`)) return;
     const job = todo[n];
     batch.index = n;
     batch.fileProgress = 0;
-    const ext = choice.mode === 'fast' ? job.item.desc.ext : FORMATS[choice.format].ext;
+    const own = modeFor(job.item.desc, choice);
+    const ext = own.mode === 'fast' ? job.item.desc.ext : FORMATS[own.format].ext;
     let result;
     try {
       const output = await vt.exportTarget(folder, exportName(job.item.desc.name, ext));
@@ -1481,7 +1494,7 @@ ${lines.join('\n')}`)) return;
       ex.title = `Exporting ${n + 1} of ${todo.length}…`;
       ex.sub = job.item.name;
       showBatchModal('running');
-      result = await vt.startExport({ id: job.item.desc.id, output, ranges: job.ranges, ...choice });
+      result = await vt.startExport({ id: job.item.desc.id, output, ranges: job.ranges, ...own });
     } catch (err) {
       result = { ok: false, error: err.message };
     }

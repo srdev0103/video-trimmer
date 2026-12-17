@@ -20,5 +20,14 @@ export const QUALITIES = {
   small: 'Smaller file',
 };
 
+/**
+ * MPEG transport and program streams (TV recordings, DVD .vob/.mpg) can't be
+ * cut losslessly without the sound drifting from the picture, so "Fast"
+ * exports of them are re-encoded precisely instead.
+ */
+export function canCutLosslessly(info) {
+  return !/(^|,)(mpegts|mpeg|vob|mpegvideo)(,|$)/.test(info?.format || '');
+}
+
 /** Short-side heights offered under Resolution; 0 means unchanged. */
 export const RESOLUTIONS = [2160, 1440, 1080, 720, 480, 360];

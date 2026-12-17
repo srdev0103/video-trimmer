@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FORMATS } from '../shared/formats.js';
+import { FORMATS, canCutLosslessly } from '../shared/formats.js';
 
 export { FORMATS };
 
@@ -126,6 +126,7 @@ export function parseProbe(text) {
         if (/\(attached pic\)/.test(rest)) continue; // cover art, not the video
         const size = /, (\d{2,5})x(\d{2,5})/.exec(rest);
         const fps = /, ([\d.]+) fps/.exec(rest) || /, ([\d.]+)k? tbr/.exec(rest);
+        const tbr = /, ([\d.]+)(k?) tbr/.exec(rest);
         const pix = /^[^,]+, ([a-z0-9_]+)/.exec(rest);
         const stream = {
           index,
@@ -133,6 +134,7 @@ export function parseProbe(text) {
           width: size ? Number(size[1]) : 0,
           height: size ? Number(size[2]) : 0,
           fps: fps ? Number(fps[1]) : 0,
+          tbr: tbr ? Number(tbr[1]) * (tbr[2] ? 1000 : 1) : 0,
           pixFmt: pix ? pix[1] : '',
           hdr: /smpte2084|arib-std-b67/.test(rest),
           tenBit: /p10|p12|10le|12le|10be/.test(pix ? pix[1] : ''),
@@ -259,9 +261,50 @@ export function planExport(job, info, tempDir) {
     throw new Error('Choose a different file name. The export cannot replace the video it is cut from.');
   }
   const total = ranges.reduce((s, r) => s + (r.end - r.start), 0);
+  // A lossless cut of a TV recording or DVD file would drift: re-encode it.
+  if (job.mode === 'fast' && !canCutLosslessly(info)) {
+    const ext = path.extname(output).slice(1).toLowerCase();
+    return planPrecise({ ...job, format: FORMATS[ext] ? ext : 'mkv' }, info, total); // (mkv: no MP4-only options)
+  }
   return job.mode === 'fast' ? planFast(job, info, total, tempDir) : planPrecise(job, info, total);
 }
 
+// Standard frame rates, as exact fractions (29.97 is really 30000/1001).
+const STANDARD_RATES = [
+  [24000 / 1001, '24000/1001'], [24, '24'], [25, '25'], [30000 / 1001, '30000/1001'], [30, '30'], [48, '48'], [50, '50'],
+  [60000 / 1001, '60000/1001'], [60, '60'], [100, '100'], [120000 / 1001, '120000/1001'], [120, '120'],
+];
+
+/**
+ * The constant frame rate for a precise export: the video's own rate when
+ * it's a standard one; for variable-frame-rate video (phones, screen
+ * recordings) its nominal rate, at most 60.
+ */
+export function exportFrameRate(v) {
+  const near = (x) => STANDARD_RATES.find(([r]) => Math.abs(r - x) < 0.02 * Math.max(1, r / 30));
+  const own = near(v?.fps || 0);
+  if (own) return own[1];
+  const nominal = near(v?.tbr || 0);
+  if (nominal && nominal[0] <= 60) return nominal[1];
+  const f = Math.round(Math.min(60, Math.max(1, v?.fps || 30)) * 1000) / 1000;
+  return String(f);
+}
+
+/** Containers without a seek index: jumping in can land after the keyframe, so start earlier. */
+const UNINDEXED = /(^|,)(mpegts|mpeg|mpegvideo|avi|flv|asf|rm|h264|hevc|m4v|dv|vob)(,|$)/;
+
+/**
+ * Precise export: re-encodes exactly the kept parts, joined.
+ *
+ * Picture and sound stay in sync whatever the source is like. Each part is
+ * read from a little before its start with the file's own timestamps kept
+ * (-copyts), then cut at the same absolute times for picture and sound
+ * (trim/atrim) and shifted back by the same amount. (Letting the jump set
+ * the timestamps, as before, could put one stream seconds off in files
+ * without a seek index, such as TV recordings.) The picture is given a
+ * constant frame rate, so every part ends exactly where its sound ends and
+ * the joins stay aligned, also for variable-frame-rate recordings.
+ */
 function planPrecise(job, info, total) {
   const { input, output, ranges, quality = 'balanced', includeAudio = true } = job;
   const format = FORMATS[job.format];
@@ -271,24 +314,41 @@ function planPrecise(job, info, total) {
   const withAudio = info.audio.length > 0 && (includeAudio || !withVideo);
   if (!withVideo && !withAudio) throw new Error('This video has no audio to export as MP3.');
 
-  const args = ['-hide_banner', '-y'];
-  for (const r of ranges) args.push('-ss', sec(r.start), '-t', sec(r.end - r.start), '-i', input);
+  const lead = UNINDEXED.test(info.format) ? 10 : 2; // seconds read before each part
+  const origin = Number.isFinite(info.start) ? info.start : 0; // the file's own clock at 0:00
+  const rate = withVideo ? exportFrameRate(info.video) : null;
+  const t = (x) => (x).toFixed(6);
 
+  const args = ['-hide_banner', '-y', '-copyts'];
+  for (const r of ranges) {
+    const from = Math.max(0, r.start - lead);
+    args.push('-ss', sec(from), '-t', sec(r.end - from + 1), '-i', input);
+  }
+
+  const graph = [];
   let joinInputs = '';
-  ranges.forEach((_, i) => {
-    if (withVideo) joinInputs += `[${i}:${info.video.index}]`;
-    if (withAudio) joinInputs += `[${i}:${info.audio[0].index}]`;
+  ranges.forEach((r, i) => {
+    const a = origin + r.start; // the part's start and end on the file's own clock
+    const b = origin + r.end;
+    if (withVideo) {
+      graph.push(`[${i}:${info.video.index}]trim=start=${t(a)}:end=${t(b)},setpts=PTS-${t(a)}/TB,fps=${rate}[v${i}]`);
+      joinInputs += `[v${i}]`;
+    }
+    if (withAudio) {
+      graph.push(`[${i}:${info.audio[0].index}]atrim=start=${t(a)}:end=${t(b)},asetpts=PTS-${t(a)}/TB[a${i}]`);
+      joinInputs += `[a${i}]`;
+    }
   });
-  const graph = [
-    `${joinInputs}concat=n=${ranges.length}:v=${withVideo ? 1 : 0}:a=${withAudio ? 1 : 0}${withVideo ? '[vj]' : ''}${withAudio ? '[aj]' : ''}`,
-  ];
+  graph.push(`${joinInputs}concat=n=${ranges.length}:v=${withVideo ? 1 : 0}:a=${withAudio ? 1 : 0}${withVideo ? '[vj]' : ''}${withAudio ? '[aj]' : ''}`);
   if (withVideo) graph.push(`[vj]${videoFilters({ resolution: job.resolution, codec, info })}[v]`);
   args.push('-filter_complex', graph.join(';'));
-  if (withVideo) args.push('-map', '[v]', ...VIDEO_ENCODERS[codec](quality));
+  if (withVideo) args.push('-map', '[v]', ...VIDEO_ENCODERS[codec](quality), '-r', rate);
   if (withAudio) args.push('-map', '[aj]', ...AUDIO_ENCODERS[format.audio](quality));
   if (!withVideo) args.push('-vn');
   args.push('-map_metadata', '0', '-map_chapters', '-1');
-  if (format.faststart) args.push('-movflags', '+faststart');
+  // MP4/MOV: B-frame timing without an edit list, so the picture is on time
+  // even in players that ignore edit lists.
+  if (format.faststart) args.push('-movflags', '+faststart+negative_cts_offsets');
   args.push('-progress', 'pipe:1', '-nostats', output);
   return { steps: [{ args, duration: total, weight: 1 }], tempFiles: [] };
 }
@@ -296,7 +356,7 @@ function planPrecise(job, info, total) {
 function planFast(job, info, total, tempDir) {
   const { input, output, ranges } = job;
   const ext = path.extname(output);
-  const faststart = /^\.(mp4|mov|m4v|m4a|3gp)$/i.test(ext) ? ['-movflags', '+faststart'] : [];
+  const faststart = /^\.(mp4|mov|m4v|m4a|3gp)$/i.test(ext) ? ['-movflags', '+faststart+negative_cts_offsets'] : [];
   const copyOne = (r, dest, extra = []) => [
     '-hide_banner', '-y', '-ss', sec(r.start), '-i', input, '-t', sec(r.end - r.start),
     '-map', '0', '-dn', '-ignore_unknown', '-c', 'copy', '-avoid_negative_ts', 'make_zero',

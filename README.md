@@ -75,6 +75,13 @@ Finder** and **Details**.
   with no quality loss, but each cut moves to the nearest keyframe, so a part
   can start up to a few seconds earlier than you set. The file keeps the
   original format.
+  TV recordings and DVD files (.ts, .m2ts, .mpg, .vob) can't be cut losslessly
+  without the sound drifting from the picture, so those are exported
+  precisely instead (the export panel says so).
+
+Picture and sound stay in sync in every export, also for TV recordings,
+variable-frame-rate phone and screen recordings, and in players that ignore
+MP4 edit lists (`npm test` checks this with flashing, beeping test videos).
 
 HDR videos (such as from recent iPhones) are converted to normal colours when
 you export them as H.264, so they don't look grey on other screens.
