@@ -110,11 +110,12 @@ function setOpacity(percent, save) {
 
 function createWindow() {
   rendererReady = false;
+  const snapSize = selfTest && /^(\d+)x(\d+)$/.exec(process.env.VT_SNAPSHOT_SIZE || ''); // self-test pictures at a given size
   win = new BrowserWindow({
-    width: 1320,
-    height: 860,
-    minWidth: 1000,
-    minHeight: 660,
+    width: snapSize ? Number(snapSize[1]) : 1320,
+    height: snapSize ? Number(snapSize[2]) : 860,
+    minWidth: 760,
+    minHeight: 520,
     show: false,
     title: 'Video Trimmer',
     backgroundColor: '#0f0f11',

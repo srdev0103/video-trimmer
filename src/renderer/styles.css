@@ -346,7 +346,7 @@ body.dragging #drop-overlay { display: grid; }
 #drop-overlay svg { width: 40px; height: 40px; }
 
 .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: grid; place-items: center; z-index: 60; backdrop-filter: blur(3px); }
-.modal { width: 460px; max-width: calc(100vw - 40px); background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 16px; padding: 24px; box-shadow: 0 30px 80px rgba(0, 0, 0, .6); user-select: text; }
+.modal { width: 460px; max-width: calc(100vw - 40px); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 16px; padding: 24px; box-shadow: 0 30px 80px rgba(0, 0, 0, .6); user-select: text; }
 .modal.wide { width: 640px; }
 .modal h3 { margin: 0 0 6px; font-size: 17px; font-weight: 650; }
 .modal p { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
@@ -382,3 +382,66 @@ body.dragging #drop-overlay { display: grid; }
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .14); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .24); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+/* ------------------------------------------------------------------ smaller windows
+   Every part shrinks instead of being cut off: the video list narrows and then
+   becomes a strip of thumbnails, the sidebar narrows, toolbar buttons keep only
+   their icons, and short windows get a more compact timeline. */
+#workspace { grid-template-columns: auto minmax(0, 1fr) var(--sidebar-w, 320px); }
+#workspace > * { min-width: 0; }
+#topbar > * { min-width: 0; }
+#file-name { max-width: 30vw; }
+
+@media (max-width: 1180px) {
+  :root { --sidebar-w: 290px; }
+  #clips { width: 196px; }
+  .clip .poster { width: 52px; height: 30px; }
+  .privacy { display: none; }
+  .panel { padding: 14px 16px 16px; }
+  #export-bar { padding: 4px 16px 14px; }
+}
+@media (max-width: 1000px) {
+  :root { --sidebar-w: 268px; }
+  /* The list becomes a strip of thumbnails (names in their tooltips). */
+  #clips { width: 72px; }
+  .clips-head { justify-content: center; padding: 12px 6px 8px; }
+  .clips-head h2 { display: none; }
+  #clip-list { padding: 0 6px 8px; }
+  .clip { justify-content: center; padding: 5px; }
+  .clip .info, .clip .remove { display: none; }
+  .clip .poster { width: 56px; height: 34px; }
+  .clip .badge { left: 6px; top: 6px; }
+  .clips-foot { padding: 8px 6px 10px; }
+  #btn-add { font-size: 0; gap: 0; padding: 0; }
+  #btn-add svg { width: 16px; height: 16px; }
+  #btn-open { font-size: 0; gap: 0; width: 34px; padding: 0; }
+  .brand span, #file-meta, .opacity-ctl output { display: none; }
+  .opacity-ctl input { width: 64px; }
+  .tools .tool > span, .group.right .tool > span { display: none; }
+  .tool { padding: 0 8px; }
+  #toolbar { padding: 6px 10px; gap: 6px; }
+  .timecode { margin-left: 6px; font-size: 12px; }
+  #timeline { padding: 8px 14px; }
+}
+@media (max-width: 860px) {
+  :root { --sidebar-w: 248px; }
+  .timecode .sep, #tc-total, #btn-go-start, #btn-go-end, #btn-shortcuts, .divider, #btn-zoom-in, #btn-zoom-out { display: none; }
+  .opacity-ctl { display: none; }
+  #topbar { gap: 10px; }
+  .field-row { grid-template-columns: 34px 1fr 30px; gap: 6px; }
+}
+@media (max-height: 760px) {
+  :root { --track-h: 56px; }
+  #timeline { padding-top: 6px; padding-bottom: 6px; }
+  .panel { padding-top: 12px; padding-bottom: 12px; }
+  .help { margin-bottom: 8px; }
+}
+@media (max-height: 600px) {
+  :root { --track-h: 44px; --ruler-h: 20px; }
+  #toolbar { padding-top: 4px; padding-bottom: 4px; }
+  .play-btn { width: 34px; height: 34px; }
+  #sections-help { display: none; }
+  .summary { margin: 6px 0 8px; }
+  .btn.large { height: 34px; }
+}
+
