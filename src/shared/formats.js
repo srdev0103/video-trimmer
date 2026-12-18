@@ -14,8 +14,10 @@ export const CODEC_LABELS = {
   vp9: 'VP9',
 };
 
+// Re-encoding quality for Precise exports. "High" (the default) keeps the
+// picture as sharp as the original; "Fast" mode copies it without re-encoding.
 export const QUALITIES = {
-  high: 'High',
+  high: 'High (looks like the original)',
   balanced: 'Balanced',
   small: 'Smaller file',
 };

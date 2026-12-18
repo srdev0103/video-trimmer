@@ -93,14 +93,22 @@ const frameEnd = (t) => Math.min(duration(), (Math.floor(t * S.fps + 1e-3) + 1) 
 const snapFrame = (t) => clamp(Math.round(t * S.fps) / S.fps, 0, duration());
 
 function loadSettings() {
-  const defaults = { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'balanced', resolution: 0, includeAudio: true, muted: false };
+  const defaults = { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'high', resolution: 0, includeAudio: true, muted: false, version: 2 };
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem('vt.settings') || '{}') };
+    const saved = JSON.parse(localStorage.getItem('vt.settings') || '{}');
+    // Version 1 started everyone on "Balanced", which softened fine detail: move that default to "High" once.
+    if (!saved.version) {
+      if (saved.quality === 'balanced') saved.quality = 'high';
+      saved.version = 2;
+      localStorage.setItem('vt.settings', JSON.stringify({ ...defaults, ...saved }));
+    }
+    return { ...defaults, ...saved };
   } catch {
     return defaults;
   }
 }
 function saveSettings() {
+  if (selfTestMode) return; // the self-test's quick settings never become the real ones
   localStorage.setItem('vt.settings', JSON.stringify(settings));
 }
 

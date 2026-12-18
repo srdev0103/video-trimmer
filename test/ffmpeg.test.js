@@ -164,3 +164,15 @@ test('plans refuse impossible exports', async () => {
   const noAudio = await info('noaudio.webm');
   assert.throws(() => ff.planExport({ input: f('noaudio.webm'), output: f('x.mp3'), mode: 'precise', format: 'mp3', ranges: [{ start: 0, end: 1 }] }, noAudio), /no audio/);
 });
+
+test('Precise exports default to High quality at the original size', async () => {
+  const plan = ff.planExport({ input: f('long.mp4'), output: f('hq.mp4'), mode: 'precise', format: 'mp4', codec: 'h264', ranges: [{ start: 2, end: 6 }] }, await info('long.mp4'));
+  const args = plan.steps[0].args;
+  assert.equal(args[args.indexOf('-crf') + 1], '16', 'High is the default');
+  assert.ok(!/scale='if/.test(args.join(' ')), 'no downscaling unless a smaller size is chosen');
+  await ff.runPlan(FFMPEG, plan);
+  const out = await ff.probe(FFMPEG, f('hq.mp4'));
+  assert.deepEqual([out.video.width, out.video.height], [1280, 720]);
+  const crf = (q) => { const a = ff.planExport({ input: f('long.mp4'), output: f('x.mp4'), mode: 'precise', format: 'mp4', codec: 'h264', quality: q, ranges: [{ start: 0, end: 1 }] }, { ...out, format: 'mov,mp4' }).steps[0].args; return Number(a[a.indexOf('-crf') + 1]); };
+  assert.ok(crf('high') < crf('balanced') && crf('balanced') < crf('small'), 'each step keeps more detail than the next');
+});
