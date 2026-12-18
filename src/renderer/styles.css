@@ -104,8 +104,8 @@ body.no-video .file-info { display: none; }
 /* ------------------------------------------------------------------ video list */
 #clips { width: 236px; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 1px solid var(--line); }
 body.no-items #clips { display: none; }
-.clips-head { display: flex; justify-content: space-between; align-items: baseline; padding: 14px 14px 8px; }
-.clips-head h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; font-weight: 700; }
+.clips-head { display: flex; gap: 9px; align-items: center; padding: 14px 14px 8px 16px; }
+.clips-head h2 { flex: 1; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; font-weight: 700; }
 #clip-list { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; min-height: 0; }
 .clip { position: relative; display: flex; gap: 9px; align-items: center; padding: 7px 8px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; }
 .clip + .clip { margin-top: 2px; }
@@ -127,6 +127,17 @@ body.no-items #clips { display: none; }
 .clip:hover .remove { opacity: 1; }
 .clip .remove:hover { background: var(--panel-3); color: var(--danger); }
 .clip .remove svg { width: 14px; height: 14px; }
+/* Tick boxes: "Export selected" exports just the ticked videos. Shown once there are two or more. */
+.pick { display: none; flex: none; width: 16px; height: 16px; padding: 0; place-items: center; border-radius: 4px; border: 1.5px solid var(--line-2); background: transparent; color: transparent; cursor: pointer; }
+#clips.multi .pick { display: grid; }
+.pick svg { width: 11px; height: 11px; stroke-width: 3.2; }
+.pick:hover { border-color: var(--muted); }
+.pick[aria-checked="true"], .pick[aria-checked="mixed"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.pick.unavailable { visibility: hidden; }
+.clip.selected:not(.active) { background: rgba(255, 201, 64, .06); }
+#clips.multi .clip .badge { left: 35px; } /* on the picture, past the tick box */
+#m-list .drop { flex: none; margin: -2px -6px 0 0; }
+#m-list .drop svg { margin: 0; color: var(--muted); }
 .clips-foot { padding: 10px 12px 14px; border-top: 1px solid var(--line); }
 #bg-export { margin: 12px 0 4px; padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line-2); }
 #bg-export.ok { border-color: rgba(60, 207, 142, .45); }
@@ -421,7 +432,9 @@ body.dragging #drop-overlay { display: grid; }
   .clip { justify-content: center; padding: 5px; }
   .clip .info, .clip .remove { display: none; }
   .clip .poster { width: 56px; height: 34px; }
-  .clip .badge { left: 6px; top: 6px; }
+  .clip .badge, #clips.multi .clip .badge { left: 6px; top: 6px; }
+  #clips.multi .clip .pick { position: absolute; right: 4px; top: 4px; z-index: 1; background: rgba(0, 0, 0, .55); }
+  #clips.multi .clip .pick[aria-checked="true"] { background: var(--accent); }
   .clips-foot { padding: 8px 6px 10px; }
   #btn-add { font-size: 0; gap: 0; padding: 0; }
   #btn-add svg { width: 16px; height: 16px; }

@@ -32,8 +32,6 @@ const settings = loadSettings();
 const items = [];
 let active = null;
 let nextKey = 1;
-let batch = null; // a running "Export all"
-let single = null; // a running "Export this video": { item, output, started }
 // The progress window can be hidden while an export runs; progress then
 // shows in the sidebar, and the result stays there when it finishes.
 const ex = { hidden: false, outcome: null, pct: 0, filePct: 0, eta: '', title: '', sub: '' };
@@ -266,16 +264,34 @@ function clearEditor() {
   render();
 }
 
+/**
+ * Takes a video out of the list, whatever is exporting. If it is waiting in
+ * the export queue it comes off the queue too; if it is the one exporting
+ * right now, that export stops (after asking) and the queue moves on.
+ */
 async function removeItem(item) {
   if (!item) return;
-  if (S.exporting) {
-    toast('You can remove videos once the export has finished.');
-    return;
-  }
+  const exportingNow = item === exportingItem();
+  const waiting = pendingJobs().filter((j) => j.item === item && j !== run.jobs[run.index]);
   const edited = (item === active ? history.undo.length : item.undo.length) > 0;
-  if (edited && !selfTestMode && !confirm(`Remove “${item.name}” from the list?\n\nThe cuts you made to it will be lost.`)) return;
+  if (!selfTestMode) {
+    const lost = edited ? '\n\nThe cuts you made to it will be lost.' : '';
+    if (exportingNow) {
+      const others = pendingJobs().some((j) => j.item !== item) ? ' The other exports carry on.' : '';
+      if (!confirm(`“${item.name}” is being exported right now.\n\nRemove it from the list and stop its export?${others}${lost}`)) return;
+    } else if (edited && !confirm(`Remove “${item.name}” from the list?${lost}`)) return;
+  }
   const i = items.indexOf(item);
   if (i < 0) return;
+  if (run && (exportingNow || waiting.length)) {
+    for (const job of waiting) run.jobs.splice(run.jobs.indexOf(job), 1);
+    if (exportingNow) {
+      run.jobs[run.index].removed = true; // processRun drops it and goes on with the next one
+      vt.cancelExport();
+    }
+    refreshRun();
+    toast(exportingNow ? `Stopped exporting “${item.name}” and removed it.` : `Removed “${item.name}” and took it off the export queue.`);
+  }
   items.splice(i, 1);
   if (item.desc) vt.closeVideo(item.desc.id);
   if (item === active) {
@@ -328,9 +344,24 @@ function renderClips() {
         ev.stopPropagation();
         removeItem(item);
       });
+      const pick = el('button', { class: 'pick', type: 'button', role: 'checkbox' }, icon('check'));
+      pick.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        togglePicked(item);
+      });
+      li.prepend(pick);
       li.append(remove);
-      li.addEventListener('click', () => activate(item));
+      li.addEventListener('click', (ev) => {
+        if (ev.metaKey || ev.ctrlKey) togglePicked(item);
+        else activate(item);
+      });
     }
+    const pick = li.querySelector('.pick');
+    const picked = item.status === 'ready' && Boolean(item.selected);
+    pick.setAttribute('aria-checked', String(picked));
+    pick.classList.toggle('unavailable', item.status !== 'ready');
+    pick.title = picked ? 'Selected for export. Click to leave it out.' : 'Select for export';
+    li.classList.toggle('selected', picked);
     li.classList.toggle('active', item === active);
     li.classList.toggle('error', item.status === 'error');
     li.title = item.status === 'error' ? `${item.path}\n${item.error}` : item.path;
@@ -349,6 +380,9 @@ function renderClips() {
     meta.classList.remove('trimmed', 'exporting');
     if (item === exportingItem()) {
       meta.textContent = `Exporting… ${ex.filePct}%`; // this video's own progress
+      meta.classList.add('exporting');
+    } else if (pendingJobs().some((j) => j.item === item)) {
+      meta.textContent = 'Waiting to export';
       meta.classList.add('exporting');
     } else if (item.status === 'loading') meta.textContent = 'Opening…';
     else if (item.status === 'error') meta.textContent = 'Can’t be opened';
@@ -372,7 +406,34 @@ function renderClips() {
     return li;
   });
   list.replaceChildren(...nodes);
+  renderPickAll();
 }
+
+/** Ticks or unticks a video for "Export selected". */
+function togglePicked(item) {
+  if (item.status !== 'ready') return;
+  item.selected = !item.selected;
+  renderClips();
+  renderExportPanel();
+}
+
+/** The box above the list: ticks every video, or none. */
+function renderPickAll() {
+  const ready = items.filter((it) => it.status === 'ready');
+  const n = ready.filter((it) => it.selected).length;
+  const box = $('pick-all');
+  $('clips').classList.toggle('multi', items.length > 1);
+  box.setAttribute('aria-checked', !n ? 'false' : n === ready.length ? 'true' : 'mixed');
+  setIcon(box, n && n < ready.length ? 'minus' : 'check');
+  box.title = n === ready.length && n ? 'Unselect all' : 'Select all';
+}
+$('pick-all').addEventListener('click', () => {
+  const ready = items.filter((it) => it.status === 'ready');
+  const all = ready.length && ready.every((it) => it.selected);
+  for (const it of ready) it.selected = !all;
+  renderClips();
+  renderExportPanel();
+});
 
 let loadTimer = null;
 function playDirect() {
@@ -1170,7 +1231,9 @@ function renderExportPanel() {
       : ranges.length === 1
         ? M.isUntouched(S.edit) ? 'The whole video' : 'One continuous part'
         : `${ranges.length} parts joined together`;
-  $('btn-export').disabled = !S.ready || !ranges.length || S.exporting;
+  $('btn-export').disabled = !S.ready || !ranges.length;
+  const queueNote = S.exporting ? 'An export is running: this one starts when it’s done.' : '';
+  $('btn-export').title = queueNote;
 
   // Several videos: "Export all" next to "Export this video".
   const multi = items.length > 1;
@@ -1178,13 +1241,20 @@ function renderExportPanel() {
   $('btn-export').classList.toggle('primary', !multi);
   $('btn-export').querySelector('span').textContent = multi ? 'Export this video' : 'Export video';
   $('btn-export-all').hidden = !multi;
-  $('btn-export-all').disabled = S.exporting || !ready.some((it) => editSummary(it).parts > 0);
-  $('btn-export-all').querySelector('span').textContent = `Export all ${ready.length} videos`;
+  // Ticked videos: the big button exports just those.
+  const picked = pickedItems();
+  const target = picked.length ? picked : ready;
+  const some = picked.length && picked.length < ready.length;
+  $('btn-export-all').disabled = !target.some((it) => editSummary(it).parts > 0);
+  $('btn-export-all').title = queueNote;
+  $('btn-export-all').querySelector('span').textContent = some
+    ? `Export ${picked.length} selected video${picked.length > 1 ? 's' : ''}`
+    : `Export all ${ready.length} videos`;
   $('all-summary').hidden = !multi;
   if (multi) {
-    const total = ready.reduce((sum, it) => sum + editSummary(it).kept, 0);
+    const total = target.reduce((sum, it) => sum + editSummary(it).kept, 0);
     const loading = items.filter((it) => it.status === 'loading').length;
-    $('all-summary').textContent = `${formatTime(total)} in total${loading ? ` · ${loading} still opening` : ''}`;
+    $('all-summary').textContent = `${formatTime(total)} ${some ? 'selected' : 'in total'}${loading ? ` · ${loading} still opening` : ''}`;
   }
 }
 
@@ -1222,11 +1292,27 @@ for (const s of document.querySelectorAll('select')) s.addEventListener('change'
 
 // ================================================================ export
 
-async function doExport() {
-  if (S.exporting) {
-    toast('An export is already running.');
-    return;
-  }
+// Exports run one at a time, in the order they were asked for. Asking for
+// another while one runs puts it in the queue: nothing is refused. Each job
+// keeps the cuts and settings it had when it was asked for, so the videos can
+// be edited further, or exported again with other settings, meanwhile.
+//
+// run: { jobs, index, done, fileProgress, started, cancelled, finished }
+//   job: { item, ranges, length, choice, output (picked) or folder, result }
+let run = null;
+let lastRun = null; // the finished run "Details" shows
+
+const fileName = (p) => p.split(/[\\/]/).pop();
+const dirName = (p) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')));
+const samePath = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/** The running export's jobs still to do, the one exporting now included. */
+function pendingJobs() {
+  return run ? run.jobs.slice(run.index) : [];
+}
+
+/** Exports the open video to a file the user picks (`output` is for the self-test). */
+async function doExport({ output: given } = {}) {
   if (!S.ready) return;
   const ranges = M.keptRanges(S.edit);
   if (!ranges.length) {
@@ -1235,49 +1321,174 @@ async function doExport() {
   }
   video.pause();
   stopPreview();
+  const item = active; // the video asked for, even if another is opened meanwhile
   const choice = modeFor(S.video, exportChoice());
   const ext = choice.mode === 'fast' ? S.video.ext : FORMATS[choice.format].ext;
   const base = S.video.name.replace(/\.[^.]+$/, '');
-  const output = await vt.chooseOutput({ defaultName: `${base} (trimmed).${ext}`, ext, sourcePath: S.video.path });
+  const output = given ?? (await vt.chooseOutput({ defaultName: `${base} (trimmed).${ext}`, ext, sourcePath: S.video.path }));
   if (!output) return;
+  if (pendingJobs().some((j) => j.output && samePath(j.output, output))) {
+    toast('A file with that name is already waiting to be exported. Choose another name.', 'error');
+    return;
+  }
+  queueExports([{ item, ranges, length: M.totalLength(ranges), choice, output }]);
+}
 
-  const item = active; // the video being exported, even if another is opened meanwhile
+/** The videos the big button exports: the ticked ones, or all of them when none is ticked. */
+function pickedItems() {
+  return items.filter((it) => it.status === 'ready' && it.selected);
+}
+function targetItems() {
+  const picked = pickedItems();
+  return picked.length ? picked : items.filter((it) => it.status === 'ready');
+}
+
+/**
+ * Exports several videos into one folder with the current export settings:
+ * the ticked ones, or every video when none is ticked (`all` ignores the
+ * ticks). Nothing is overwritten: names get a number when taken. One video
+ * failing doesn't stop the others.
+ */
+async function exportVideos({ folder: given, all = false } = {}) {
+  stash();
+  const chosen = all ? items.filter((it) => it.status === 'ready') : targetItems();
+  const jobs = chosen.map((item) => {
+    const edit = item.edit ?? M.createEdit(item.desc.info.duration); // never opened: the whole video
+    const ranges = M.keptRanges(edit);
+    return { item, ranges, length: M.totalLength(ranges) };
+  });
+  const todo = jobs.filter((j) => j.ranges.length);
+  const skipped = jobs.length - todo.length;
+  if (!todo.length) {
+    toast(jobs.length === 1 ? 'Everything is removed. Restore a section first.' : 'Every chosen video has everything removed. Restore a section first.');
+    return;
+  }
+  const notOpened = todo.filter((j) => !j.item.edit).length;
+  if (!selfTestMode && (skipped || notOpened)) {
+    const lines = [];
+    if (skipped) lines.push(`${skipped} video${skipped > 1 ? 's have' : ' has'} everything removed and will be skipped.`);
+    if (notOpened) lines.push(`${notOpened} video${notOpened > 1 ? 's were' : ' was'} never opened and will be exported whole.`);
+    if (!confirm(`Export ${todo.length} video${todo.length > 1 ? 's' : ''}?\n\n${lines.join('\n')}`)) return;
+  }
+  const folder = given ?? (await vt.chooseFolder(dirName(todo[0].item.path)));
+  if (!folder) return;
+  video.pause();
+  stopPreview();
+  const choice = exportChoice();
+  for (const job of todo) Object.assign(job, { choice: modeFor(job.item.desc, choice), folder });
+  queueExports(todo);
+}
+
+/** Starts the jobs, or adds them to the end of the export that is running. */
+function queueExports(jobs) {
+  if (run) {
+    run.jobs.push(...jobs);
+    toast(jobs.length === 1
+      ? `“${jobs[0].item.name}” will export when the current export is done.`
+      : `${jobs.length} videos will export when the current export is done.`);
+    refreshRun();
+    renderClips();
+    return;
+  }
+  const r = { jobs, index: 0, done: 0, fileProgress: 0, started: performance.now(), cancelled: false };
+  run = r;
+  r.finished = processRun(r);
+}
+
+async function processRun(r) {
   S.exporting = true;
-  single = { item, output, started: performance.now() };
-  startExportUi('Exporting…', fileName(output));
+  startExportUi();
   render();
-  showExportModal('running', { output });
-  let result;
-  try {
-    result = await vt.startExport({ id: item.desc.id, output, ranges, ...choice });
-  } catch (err) {
-    result = { ok: false, error: err.message };
+  refreshRun();
+  while (r.index < r.jobs.length && !r.cancelled) {
+    const job = r.jobs[r.index];
+    r.fileProgress = 0;
+    ex.filePct = 0;
+    refreshRun();
+    renderClips();
+    let result;
+    try {
+      if (!job.output) {
+        const ext = job.choice.mode === 'fast' ? job.item.desc.ext : FORMATS[job.choice.format].ext;
+        const reserved = pendingJobs().map((j) => j.output).filter(Boolean); // names picked for later jobs
+        job.output = await vt.exportTarget(job.folder, exportName(job.item.desc.name, ext), reserved);
+      }
+      if (r.cancelled) break;
+      if (!job.removed) result = await vt.startExport({ id: job.item.desc.id, output: job.output, ranges: job.ranges, ...job.choice });
+    } catch (err) {
+      result = { ok: false, error: err.message };
+    }
+    // Its video was taken out of the list before this export could finish: drop it and go on.
+    if (job.removed && (!result || result.cancelled)) {
+      r.jobs.splice(r.index, 1);
+      continue;
+    }
+    if (result.cancelled) {
+      r.cancelled = true;
+      break;
+    }
+    job.result = result;
+    job.item.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
+    r.done += job.length;
+    r.index++;
   }
   S.exporting = false;
-  single = null;
-  if (item && !result.cancelled) item.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
+  run = null;
   render();
-  if (result.cancelled) {
+  if (!r.jobs.length) { // everything in it was removed from the list
     hideModal();
     endExportUi(null);
-  } else if (result.ok) {
-    showExportModal('done', result);
-    endExportUi({ ok: true, title: 'Your video is ready', sub: `${fileName(result.output)} · ${formatBytes(result.size)}`, reveal: () => vt.reveal(result.output) });
-  } else {
-    showExportModal('error', result);
-    endExportUi({ ok: false, title: 'The export didn’t work', sub: (result.error || '').split('\n').pop() });
+    renderClips();
+    return;
   }
+  lastRun = r;
+  showRunModal('done', r);
+  endExportUi(runOutcome(r));
+  renderClips();
+}
+
+/** Takes a waiting video off the queue. */
+function dropJob(job) {
+  if (!run) return;
+  const i = run.jobs.indexOf(job);
+  if (i <= run.index) return; // exporting now, or done
+  run.jobs.splice(i, 1);
+  refreshRun();
+  renderClips();
+}
+
+function runFolders(r) {
+  return [...new Set(r.jobs.map((j) => j.folder ?? dirName(j.output)))];
+}
+
+function runOutcome(r) {
+  if (r.jobs.length === 1) {
+    const res = r.jobs[0].result;
+    if (!res) return null; // cancelled
+    return res.ok
+      ? { ok: true, title: 'Your video is ready', sub: `${fileName(res.output)} · ${formatBytes(res.size)}`, reveal: () => vt.reveal(res.output) }
+      : { ok: false, title: 'The export didn’t work', sub: (res.error || '').split('\n').pop() };
+  }
+  const ok = r.jobs.filter((j) => j.result?.ok);
+  const failed = r.jobs.filter((j) => j.result && !j.result.ok).length;
+  const folders = runFolders(r);
+  const count = r.jobs.length;
+  return {
+    ok: !failed && !r.cancelled,
+    title: r.cancelled ? `Stopped: ${ok.length} of ${count} exported` : failed ? `${ok.length} of ${count} videos exported` : `${ok.length} videos exported`,
+    sub: failed ? `${failed} didn’t work. See Details.` : folders.length === 1 ? `Saved in ${folders[0]}` : `Saved in ${folders.length} folders`,
+    reveal: !ok.length ? null : folders.length === 1 ? () => vt.openPath(folders[0]) : () => vt.reveal(ok[ok.length - 1].result.output),
+  };
 }
 
 // ---------------------------------------------------------------- hiding the progress window
 
 function exportingItem() {
-  if (!S.exporting) return null;
-  return batch ? batch.jobs[batch.index]?.item ?? null : single?.item ?? null;
+  return run?.jobs[run.index]?.item ?? null;
 }
 
-function startExportUi(title, sub) {
-  Object.assign(ex, { hidden: false, outcome: null, pct: 0, filePct: 0, eta: 'Starting…', title, sub });
+function startExportUi() {
+  Object.assign(ex, { hidden: false, outcome: null, pct: 0, filePct: 0, eta: 'Starting…', title: 'Exporting…', sub: '' });
   renderBgPanel();
 }
 
@@ -1311,8 +1522,9 @@ function endExportUi(outcome) {
   renderBgPanel();
 }
 
+/** Stops the export running now and everything waiting after it. */
 function cancelRunningExport() {
-  if (batch) batch.cancelled = true;
+  if (run) run.cancelled = true;
   vt.cancelExport();
 }
 
@@ -1361,6 +1573,7 @@ function renderBgPanel() {
   }
   $('bg-show').hidden = !running;
   $('bg-cancel').hidden = !running;
+  $('bg-cancel').textContent = pendingJobs().length > 1 ? 'Stop all' : 'Cancel';
   $('bg-close').hidden = running;
   $('bg-reveal').hidden = running || !outcome.reveal;
   $('bg-reveal').textContent = isMac() ? 'Show in Finder' : 'Show in folder';
@@ -1382,230 +1595,136 @@ $('modal').addEventListener('click', (e) => {
   if (e.target === $('modal') && S.exporting) hideExportWindow();
 });
 
-let exportStarted = 0;
-function showExportModal(state, data = {}) {
-  const modal = $('modal');
-  if (!(ex.hidden && state === 'running')) modal.hidden = false;
-  const iconBox = $('m-icon');
-  const actions = $('m-actions');
-  $('m-error').hidden = true;
-  $('m-list').hidden = true;
-  $('m-progress').hidden = state !== 'running';
-  $('m-meta').hidden = state !== 'running';
-  if (state === 'running') {
-    exportStarted = performance.now();
-    iconBox.className = 'modal-icon';
-    iconBox.replaceChildren(el('div', { class: 'spinner' }));
-    $('m-title').textContent = 'Exporting…';
-    $('m-text').textContent = fileName(data.output);
-    $('m-bar').style.width = '0%';
-    $('m-percent').textContent = '0%';
-    $('m-eta').textContent = 'Starting…';
-    actions.replaceChildren(
-      el('button', { class: 'btn', onclick: hideExportWindow, title: 'Keep working while it exports (Esc)' }, 'Hide'),
-      el('button', { class: 'btn', onclick: cancelRunningExport }, 'Cancel'),
-    );
-  } else if (state === 'done') {
-    iconBox.className = 'modal-icon ok';
-    iconBox.replaceChildren(icon('check'));
-    $('m-title').textContent = 'Your video is ready';
-    $('m-text').textContent = `${fileName(data.output)} · ${formatBytes(data.size)} · took ${formatLength(data.seconds)}`;
-    const revealLabel = isMac() ? 'Show in Finder' : 'Show in folder';
-    actions.replaceChildren(
-      el('button', { class: 'btn', onclick: () => vt.reveal(data.output) }, revealLabel),
-      el('button', { class: 'btn', onclick: () => vt.openPath(data.output) }, 'Play it'),
-      el('button', { class: 'btn primary', onclick: hideModal }, 'Done'),
-    );
-    actions.lastChild.focus();
-  } else {
-    iconBox.className = 'modal-icon err';
-    iconBox.replaceChildren(icon('alert'));
-    $('m-title').textContent = 'The export didn’t work';
-    $('m-text').textContent = settings.mode === 'fast'
-      ? 'Fast mode can fail with some files. Try Precise mode instead.'
-      : 'ffmpeg reported this:';
-    $('m-error').hidden = false;
-    $('m-error').textContent = data.error || 'Unknown error';
-    actions.replaceChildren(el('button', { class: 'btn primary', onclick: hideModal }, 'Close'));
-    actions.lastChild.focus();
-  }
-}
 function hideModal() {
   $('modal').hidden = true;
 }
 
-// ================================================================ export all
+// ---------------------------------------------------------------- the progress window
 
-/**
- * Exports every video in the list, one after another, into one folder
- * with the current export settings. Nothing is overwritten: names get a
- * number when taken. One video failing doesn't stop the others.
- */
-async function exportAll({ folder: given } = {}) {
-  if (S.exporting) {
-    toast('An export is already running.');
-    return;
-  }
-  stash();
-  const ready = items.filter((it) => it.status === 'ready');
-  const jobs = ready.map((item) => {
-    const edit = item.edit ?? M.createEdit(item.desc.info.duration); // never opened: the whole video
-    const ranges = M.keptRanges(edit);
-    return { item, ranges, length: M.totalLength(ranges) };
-  });
-  const todo = jobs.filter((j) => j.ranges.length);
-  const skipped = jobs.filter((j) => !j.ranges.length);
-  if (!todo.length) {
-    toast('Every video has everything removed. Restore a section first.');
-    return;
-  }
-  const notOpened = todo.filter((j) => !j.item.edit).length;
-  if (!selfTestMode && (skipped.length || notOpened)) {
-    const lines = [];
-    if (skipped.length) lines.push(`${skipped.length} video${skipped.length > 1 ? 's have' : ' has'} everything removed and will be skipped.`);
-    if (notOpened) lines.push(`${notOpened} video${notOpened > 1 ? 's were' : ' was'} never opened and will be exported whole.`);
-    if (!confirm(`Export ${todo.length} video${todo.length > 1 ? 's' : ''}?
-
-${lines.join('\n')}`)) return;
-  }
-  const first = todo[0].item.path;
-  const folder = given ?? (await vt.chooseFolder(first.slice(0, Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\')))));
-  if (!folder) return;
-
-  video.pause();
-  stopPreview();
-  const choice = exportChoice();
-  S.exporting = true;
-  batch = { folder, jobs: todo, index: 0, done: 0, total: todo.reduce((s, j) => s + j.length, 0) || 1, results: [], cancelled: false, started: performance.now() };
-  startExportUi(`Exporting 1 of ${todo.length}…`, todo[0].item.name);
-  render();
-  showBatchModal('running');
-  for (let n = 0; n < todo.length && !batch.cancelled; n++) {
-    const job = todo[n];
-    batch.index = n;
-    batch.fileProgress = 0;
-    const own = modeFor(job.item.desc, choice);
-    const ext = own.mode === 'fast' ? job.item.desc.ext : FORMATS[own.format].ext;
-    let result;
-    try {
-      const output = await vt.exportTarget(folder, exportName(job.item.desc.name, ext));
-      job.output = output;
-      ex.filePct = 0;
-      ex.title = `Exporting ${n + 1} of ${todo.length}…`;
-      ex.sub = job.item.name;
-      showBatchModal('running');
-      result = await vt.startExport({ id: job.item.desc.id, output, ranges: job.ranges, ...own });
-    } catch (err) {
-      result = { ok: false, error: err.message };
-    }
-    if (result.cancelled) {
-      batch.cancelled = true;
-      break;
-    }
-    job.result = result;
-    job.item.result = result.ok ? { ok: true, output: result.output } : { ok: false, error: result.error };
-    batch.results.push({ job, ...result });
-    batch.done += job.length;
-    renderClips();
-  }
-  S.exporting = false;
-  render();
-  showBatchModal('done');
-  const b = batch;
-  lastBatch = b;
-  batch = null;
-  const ok = b.results.filter((r) => r.ok).length;
-  const failed = b.results.length - ok;
-  endExportUi({
-    ok: !failed && !b.cancelled,
-    title: b.cancelled ? `Stopped: ${ok} of ${b.jobs.length} exported` : failed ? `${ok} of ${b.jobs.length} videos exported` : `${ok} video${ok === 1 ? '' : 's'} exported`,
-    sub: failed ? `${failed} didn’t work. See Details.` : `Saved in ${b.folder}`,
-    reveal: ok ? () => vt.openPath(b.folder) : null,
-  });
-  renderClips();
+/** The running export changed (started, next video, more queued, one taken off): show it. */
+function refreshRun() {
+  const r = run;
+  if (!r) return;
+  const job = r.jobs[r.index];
+  const waiting = r.jobs.length - r.index - 1;
+  ex.title = r.jobs.length === 1 ? 'Exporting…' : `Exporting ${r.index + 1} of ${r.jobs.length}…`;
+  ex.sub = !job ? '' : `${r.jobs.length === 1 && job.output ? fileName(job.output) : job.item.name}${waiting > 0 ? ` · ${waiting} waiting` : ''}`;
+  showRunModal('running', r);
 }
-let lastBatch = null;
 
-const fileName = (p) => p.split(/[\\/]/).pop();
-
-function showBatchModal(state) {
-  const b = batch;
+function showRunModal(state, r = run) {
+  if (!r) return;
   const running = state === 'running';
   if (!(ex.hidden && running)) $('modal').hidden = false;
+  const iconBox = $('m-icon');
+  const actions = $('m-actions');
+  const count = r.jobs.length;
+  const one = count === 1 ? r.jobs[0] : null;
   $('m-error').hidden = true;
   $('m-progress').hidden = !running;
   $('m-meta').hidden = !running;
-  const iconBox = $('m-icon');
-  const actions = $('m-actions');
-  const count = b.jobs.length;
 
-  // One row per video: done, failed, running now, or waiting.
-  $('m-list').hidden = false;
-  $('m-list').replaceChildren(...b.jobs.map((job, n) => {
-    const r = job.result;
-    const cls = r ? (r.ok ? 'ok' : 'err') : running && n === b.index ? 'now' : 'wait';
-    const detail = r
-      ? r.ok ? `${fileName(r.output)} · ${formatBytes(r.size)}` : (r.error || 'Failed').split('\n').pop()
-      : running && n === b.index ? 'Exporting…' : b.cancelled ? 'Not exported' : 'Waiting';
-    return el('li', { class: cls }, icon(cls === 'ok' ? 'check' : cls === 'err' ? 'alert' : cls === 'now' ? 'export' : 'film'),
-      el('div', { class: 't' }, el('div', { class: 'n' }, job.item.name), el('div', { class: 'd' }, detail)));
-  }));
+  // Several videos: one row each, done, failed, exporting now or waiting.
+  $('m-list').hidden = Boolean(one);
+  if (!one) $('m-list').replaceChildren(...r.jobs.map((job, n) => jobRow(r, job, n, running)));
 
   if (running) {
     iconBox.className = 'modal-icon';
-    iconBox.replaceChildren(el('div', { class: 'spinner' }));
-    $('m-title').textContent = `Exporting ${b.index + 1} of ${count}…`;
-    $('m-text').textContent = `Into ${b.folder}`;
+    if (!iconBox.querySelector('.spinner')) iconBox.replaceChildren(el('div', { class: 'spinner' }));
+    $('m-title').textContent = one ? 'Exporting…' : `Exporting ${r.index + 1} of ${count}…`;
+    const folders = runFolders(r);
+    $('m-text').textContent = one ? fileName(one.output ?? one.item.name) : folders.length === 1 ? `Into ${folders[0]}` : `Into ${folders.length} folders`;
     actions.replaceChildren(
       el('button', { class: 'btn', onclick: hideExportWindow, title: 'Keep working while it exports (Esc)' }, 'Hide'),
-      el('button', { class: 'btn', onclick: cancelRunningExport }, 'Cancel'),
+      el('button', { class: 'btn', onclick: cancelRunningExport }, count - r.index > 1 ? 'Stop all' : 'Cancel'),
     );
-    updateBatchProgress();
+    updateRunProgress();
     return;
   }
-  const ok = b.results.filter((r) => r.ok).length;
-  const failed = b.results.filter((r) => !r.ok).length;
-  iconBox.className = `modal-icon ${failed || b.cancelled ? 'err' : 'ok'}`;
-  iconBox.replaceChildren(icon(failed || b.cancelled ? 'alert' : 'check'));
-  $('m-title').textContent = b.cancelled
-    ? `Stopped: ${ok} of ${count} exported`
-    : failed ? `${ok} of ${count} videos exported` : count === 1 ? 'Your video is ready' : `All ${count} videos are ready`;
-  const took = formatLength((performance.now() - b.started) / 1000);
-  $('m-text').textContent = failed
-    ? `${failed} didn’t work (see below). Try Precise mode for those. Took ${took}.`
-    : `Saved in ${b.folder} · took ${took}`;
+
   const revealLabel = isMac() ? 'Show in Finder' : 'Show in folder';
+  if (one) { // one video: its result
+    const res = one.result;
+    if (!res) { // cancelled
+      hideModal();
+      return;
+    }
+    if (res.ok) {
+      iconBox.className = 'modal-icon ok';
+      iconBox.replaceChildren(icon('check'));
+      $('m-title').textContent = 'Your video is ready';
+      $('m-text').textContent = `${fileName(res.output)} · ${formatBytes(res.size)} · took ${formatLength(res.seconds)}`;
+      actions.replaceChildren(
+        el('button', { class: 'btn', onclick: () => vt.reveal(res.output) }, revealLabel),
+        el('button', { class: 'btn', onclick: () => vt.openPath(res.output) }, 'Play it'),
+        el('button', { class: 'btn primary', onclick: hideModal }, 'Done'),
+      );
+    } else {
+      iconBox.className = 'modal-icon err';
+      iconBox.replaceChildren(icon('alert'));
+      $('m-title').textContent = 'The export didn’t work';
+      $('m-text').textContent = one.choice.mode === 'fast' ? 'Fast mode can fail with some files. Try Precise mode instead.' : 'ffmpeg reported this:';
+      $('m-error').hidden = false;
+      $('m-error').textContent = res.error || 'Unknown error';
+      actions.replaceChildren(el('button', { class: 'btn primary', onclick: hideModal }, 'Close'));
+    }
+    actions.lastChild.focus();
+    return;
+  }
+
+  const ok = r.jobs.filter((j) => j.result?.ok).length;
+  const failed = r.jobs.filter((j) => j.result && !j.result.ok).length;
+  iconBox.className = `modal-icon ${failed || r.cancelled ? 'err' : 'ok'}`;
+  iconBox.replaceChildren(icon(failed || r.cancelled ? 'alert' : 'check'));
+  $('m-title').textContent = r.cancelled
+    ? `Stopped: ${ok} of ${count} exported`
+    : failed ? `${ok} of ${count} videos exported` : `All ${count} videos are ready`;
+  const took = formatLength((performance.now() - r.started) / 1000);
+  const folders = runFolders(r);
+  const where = folders.length === 1 ? `Saved in ${folders[0]}` : `Saved in ${folders.length} folders`;
+  $('m-text').textContent = failed ? `${failed} didn’t work (see below). Try Precise mode for those. Took ${took}.` : `${where} · took ${took}`;
+  const outcome = runOutcome(r);
   actions.replaceChildren(
-    el('button', { class: 'btn', onclick: () => vt.openPath(b.folder) }, revealLabel),
+    ...(outcome.reveal ? [el('button', { class: 'btn', onclick: outcome.reveal }, revealLabel)] : []),
     el('button', { class: 'btn primary', onclick: hideModal }, 'Done'),
   );
   actions.lastChild.focus();
 }
 
-function updateBatchProgress() {
-  const b = batch;
-  if (!b) return;
-  const job = b.jobs[b.index];
-  const overall = Math.min(1, (b.done + (b.fileProgress || 0) * (job?.length || 0)) / b.total);
+function jobRow(r, job, n, running) {
+  const res = job.result;
+  const now = running && n === r.index;
+  const cls = res ? (res.ok ? 'ok' : 'err') : now ? 'now' : 'wait';
+  const detail = res
+    ? res.ok ? `${fileName(res.output)} · ${formatBytes(res.size)}` : (res.error || 'Failed').split('\n').pop()
+    : now ? 'Exporting…' : running ? `Waiting${job.output ? ` · ${fileName(job.output)}` : ''}` : 'Not exported';
+  const li = el('li', { class: cls }, icon(cls === 'ok' ? 'check' : cls === 'err' ? 'alert' : now ? 'export' : 'film'),
+    el('div', { class: 't' }, el('div', { class: 'n' }, job.item.name), el('div', { class: 'd' }, detail)));
+  if (running && n > r.index) {
+    li.append(el('button', { class: 'icon-btn small drop', title: 'Take off the queue', onclick: () => dropJob(job) }, icon('close')));
+  }
+  return li;
+}
+
+function updateRunProgress() {
+  const r = run;
+  if (!r) return;
+  const job = r.jobs[r.index];
+  const total = r.jobs.reduce((sum, j) => sum + j.length, 0) || 1;
+  const overall = Math.min(1, (r.done + r.fileProgress * (job?.length || 0)) / total);
   const pct = Math.floor(overall * 100);
   $('m-bar').style.width = `${pct}%`;
-  $('m-percent').textContent = `${pct}% of all`;
-  $('m-eta').textContent = etaText((performance.now() - b.started) / 1000, overall);
-  showExportProgress(overall, b.started, b.fileProgress || 0);
+  $('m-percent').textContent = r.jobs.length > 1 ? `${pct}% of all` : `${pct}%`;
+  $('m-eta').textContent = etaText((performance.now() - r.started) / 1000, overall);
+  showExportProgress(overall, r.started, r.fileProgress);
 }
 
 vt.on('export:progress', ({ progress }) => {
-  if (batch) {
-    batch.fileProgress = progress;
-    updateBatchProgress();
-    return;
-  }
-  const pct = Math.floor(progress * 100);
-  $('m-bar').style.width = `${pct}%`;
-  $('m-percent').textContent = `${pct}%`;
-  $('m-eta').textContent = etaText((performance.now() - exportStarted) / 1000, progress);
-  showExportProgress(progress, exportStarted);
+  if (!run) return;
+  run.fileProgress = progress;
+  updateRunProgress();
 });
+
 vt.on('proxy:progress', ({ id, progress }) => {
   if (S.video?.id === id && !S.ready) {
     $('ov-progress').hidden = false;
@@ -1756,7 +1875,7 @@ on('btn-mute', toggleMute);
 on('btn-zoom-in', () => zoomBy(1 / 1.6));
 on('btn-zoom-out', () => zoomBy(1.6));
 on('btn-export', doExport);
-on('btn-export-all', () => exportAll());
+on('btn-export-all', () => exportVideos());
 on('btn-add', chooseAndOpen);
 on('btn-shortcuts', showShortcuts);
 on('btn-close-shortcuts', () => ($('shortcuts').hidden = true));
@@ -1808,6 +1927,7 @@ const SHORTCUTS = () => [
   ['Remove video from the list', isMac() ? ['⌘', '⌫'] : ['Ctrl', 'Backspace']],
   ['Export this video', isMac() ? ['⌘', 'E'] : ['Ctrl', 'E']],
   ['Export all videos', isMac() ? ['⇧', '⌘', 'E'] : ['Ctrl', 'Shift', 'E']],
+  ['Select a video for export', [isMac() ? '⌘' : 'Ctrl', 'click']],
   ['Zoom with the mouse', [isMac() ? '⌘' : 'Ctrl', 'scroll']],
 ];
 function showShortcuts() {
@@ -1868,7 +1988,7 @@ vt.on('menu', (action) => {
   switch (action) {
     case 'open': chooseAndOpen(); break;
     case 'export': doExport(); break;
-    case 'export-all': if (items.length > 1) exportAll(); else doExport(); break;
+    case 'export-all': if (items.length > 1) exportVideos({ all: true }); else doExport(); break;
     case 'prev-video': if (!typing) stepVideo(-1); break;
     case 'next-video': if (!typing) stepVideo(1); break;
     case 'remove-video': if (!typing) removeItem(active); break;
@@ -1954,14 +2074,15 @@ vt.ready().then(({ files, opacity, hideFromCapture, selfTest }) => {
 });
 
 // For automated checks.
-window.__vt = { S, M, items, addVideos, activate, removeItem, exportAll, seek, split, markIn, markOut, toggleRemoveCurrent, togglePreview, render };
+window.__vt = { S, M, items, addVideos, activate, removeItem, exportVideos, doExport, seek, split, markIn, markOut, toggleRemoveCurrent, togglePreview, render };
 
 // ================================================================ self-test (VT_SELFTEST)
 
 /**
  * Adds every video in the test folder, trims each one (1 s off both ends;
  * every second video also loses its middle fifth), checks that switching
- * back keeps the cuts, removes one video, then exports all of them.
+ * back keeps the cuts, removes one video, exports all of them, then exports
+ * a ticked video while queueing more exports behind it.
  */
 async function runSelfTest({ out, files }) {
   selfTestMode = true;
@@ -2034,8 +2155,9 @@ async function runSelfTest({ out, files }) {
 
   // Export all, quickly (Precise, MP4 H.264, smaller files), into the test folder.
   Object.assign(settings, { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'small', resolution: 0, includeAudio: true });
-  const exporting = exportAll({ folder: out });
-  await until(() => batch && !$('modal').hidden, 20000);
+  exportVideos({ folder: out });
+  const exporting = run?.finished;
+  await until(() => run && !$('modal').hidden, 20000);
   await vt.snapshot('exporting');
 
   // Hide the progress window and keep working while it exports.
@@ -2054,9 +2176,64 @@ async function runSelfTest({ out, files }) {
   $('bg-details').click();
   step('Details reopens the summary', !$('modal').hidden);
   await vt.snapshot('done');
-  report.exports = (lastBatch?.results || []).map((r) => ({
-    name: r.job.item.name, ok: r.ok, output: r.output, size: r.size, expected: Math.round(r.job.length * 1000) / 1000, error: r.error,
+  const jobReport = (r) => (r?.jobs || []).filter((j) => j.result).map((j) => ({
+    name: j.item.name, ok: j.result.ok, output: j.result.output, size: j.result.size, expected: Math.round(j.length * 1000) / 1000, error: j.result.error,
   }));
+  report.exports = jobReport(lastRun);
   step('export all', report.exports.length === items.length && report.exports.every((r) => r.ok), { exported: report.exports.length });
+  hideModal();
+
+  // Tick one video: the big button exports just that one.
+  const [p1, p2] = items;
+  activate(p2);
+  await until(() => S.ready && active === p2, 60000);
+  $('clip-list').querySelector(`[data-key="${p1.key}"] .pick`).click();
+  const label = $('btn-export-all').querySelector('span').textContent;
+  step('tick a video to export just it', p1.selected && !p2.selected && label === 'Export 1 selected video', { label });
+
+  // While it exports, ask for two more exports: both wait their turn; then take the last one off the queue.
+  exportVideos({ folder: out });
+  const r = run;
+  const sep = out.includes('\\') ? '\\' : '/';
+  await doExport({ output: `${out}${sep}queued-1.mp4` });
+  await doExport({ output: `${out}${sep}queued-2.mp4` });
+  const queued = r && run === r && r.jobs.length === 3 && r.index === 0;
+  const waitingMeta = $('clip-list').querySelector(`[data-key="${p2.key}"] .meta`).textContent;
+  await vt.snapshot('queue');
+  const drops = $('m-list').querySelectorAll('.drop');
+  drops[drops.length - 1]?.click(); // the last one waiting
+  step('export more while one runs: they wait their turn', queued && r.jobs.length === 2 && waitingMeta === 'Waiting to export',
+    { jobs: r?.jobs.length, waitingMeta });
+  await r?.finished;
+  report.queue = jobReport(r);
+  step('ticked video and the queued one exported; the one taken off was not',
+    report.queue.length === 2 && report.queue.every((j) => j.ok) && report.queue[0].name === p1.name
+      && fileName(report.queue[1].output) === 'queued-1.mp4' && lastRun === r && !run,
+    { queue: report.queue.map((j) => `${j.name} → ${j.output && fileName(j.output)}`) });
+  await vt.snapshot('queue-done');
+  hideModal();
+
+  // Removing videos while everything exports: a waiting one just comes off the queue;
+  // the one exporting stops, and the queue goes on with the rest.
+  addVideos(files); // the video removed earlier comes back
+  await until(() => items.length === 3 && items.every((it) => it.status === 'ready'), 60000);
+  const p3 = items[2];
+  p1.selected = false;
+  renderClips();
+  exportVideos({ folder: out, all: true });
+  const r2 = run;
+  await removeItem(p3);
+  const queueAfterWaiting = r2.jobs.map((j) => j.item.name);
+  while (r2 === run && !r2.jobs[0].output) await wait(5); // its ffmpeg is being started
+  const stopped = r2.jobs[0].output;
+  await removeItem(p1);
+  const listAfter = items.map((it) => it.name);
+  await r2.finished;
+  report.removedWhileExporting = { stopped, queueAfterWaiting, listAfter, exported: jobReport(r2) };
+  step('remove videos while exporting: waiting one leaves the queue, exporting one stops, the rest carries on',
+    queueAfterWaiting.length === 2 && !queueAfterWaiting.includes(p3.name)
+      && listAfter.length === 1 && listAfter[0] === p2.name
+      && r2.jobs.length === 1 && r2.jobs[0].item === p2 && r2.jobs[0].result?.ok && !r2.cancelled,
+    report.removedWhileExporting);
   vt.selfTestReport(report);
 }

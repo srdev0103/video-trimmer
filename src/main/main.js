@@ -349,8 +349,14 @@ ipcMain.handle('dialog:folder', async (_e, defaultPath) => {
 
 // A file name in `folder` that doesn't exist yet: "Clip (trimmed).mp4",
 // then "Clip (trimmed) 2.mp4"… Exporting never overwrites anything.
-ipcMain.handle('export:target', (_e, folder, name) =>
-  path.join(folder, freeName(path.basename(String(name)), (candidate) => fs.existsSync(path.join(folder, candidate)))));
+// `reserved`: names already picked for exports still waiting in the queue.
+ipcMain.handle('export:target', (_e, folder, name, reserved) => {
+  const taken = new Set((Array.isArray(reserved) ? reserved : []).map((p) => path.resolve(String(p)).toLowerCase()));
+  return path.join(folder, freeName(path.basename(String(name)), (candidate) => {
+    const full = path.join(folder, candidate);
+    return fs.existsSync(full) || taken.has(path.resolve(full).toLowerCase());
+  }));
+});
 
 ipcMain.handle('video:close', (_e, id) => {
   videos.delete(id);
@@ -500,20 +506,20 @@ ipcMain.handle('export:start', async (_e, job) => {
     return { ok: false, error: 'Choose a different file name. The export cannot replace the video it is cut from.' };
   }
 
-  const needsTemp = job.mode === 'fast' && job.ranges.length > 1;
-  const tempDir = needsTemp ? await fs.promises.mkdtemp(path.join(os.tmpdir(), 'video-trimmer-export-')) : null;
-  let plan;
-  try {
-    plan = ff.planExport({ ...job, input: v.path }, v.info, tempDir);
-  } catch (err) {
-    if (tempDir) await fs.promises.rm(tempDir, { recursive: true, force: true });
-    return { ok: false, error: err.message };
-  }
-
+  // Registered before anything is awaited, so a stop asked for right away still stops it.
   const controller = new AbortController();
   exportJob = { controller, output: job.output };
   const started = Date.now();
+  const needsTemp = job.mode === 'fast' && job.ranges.length > 1;
+  let tempDir = null;
   try {
+    if (needsTemp) tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'video-trimmer-export-'));
+    let plan;
+    try {
+      plan = ff.planExport({ ...job, input: v.path }, v.info, tempDir);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
     await ff.runPlan(ffmpegPath(), plan, {
       signal: controller.signal,
       onProgress: (progress) => send('export:progress', { progress, elapsed: (Date.now() - started) / 1000 }),

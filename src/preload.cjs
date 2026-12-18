@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('vt', {
   chooseVideos: () => invoke('dialog:open'),
   expand: (paths) => invoke('files:expand', paths),
   chooseFolder: (defaultPath) => invoke('dialog:folder', defaultPath),
-  exportTarget: (folder, name) => invoke('export:target', folder, name),
+  exportTarget: (folder, name, reserved) => invoke('export:target', folder, name, reserved),
   closeVideo: (id) => invoke('video:close', id),
   selfTestReport: (report) => ipcRenderer.send('selftest:report', report),
   snapshot: (name) => invoke('selftest:snapshot', name),
