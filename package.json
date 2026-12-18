@@ -52,6 +52,7 @@
       "hardenedRuntime": false,
       "minimumSystemVersion": "12.0",
       "extendInfo": {
+        "LSUIElement": true,
         "CFBundleDocumentTypes": [
           {
             "CFBundleTypeName": "Video",

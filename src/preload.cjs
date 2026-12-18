@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('vt', {
   reveal: (filePath) => invoke('shell:reveal', filePath),
   openPath: (filePath) => invoke('shell:open', filePath),
   setOpacity: (percent, save) => invoke('window:opacity', percent, save),
+  setHideFromCapture: (hide) => invoke('window:hide-from-capture', hide),
   pathForFile: (file) => webUtils.getPathForFile(file),
   on: (channel, fn) => {
     if (!EVENTS.has(channel)) throw new Error(`Unknown event ${channel}`);

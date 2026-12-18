@@ -97,6 +97,16 @@ check() { # app-dir expected-description
 [[ -d dist/mac-arm64 ]] && check "dist/mac-arm64/Video Trimmer.app/Contents/Resources/ffmpeg/ffmpeg" "Mach-O 64-bit executable arm64"
 [[ -d dist/win-unpacked ]] && check "dist/win-unpacked/resources/ffmpeg/ffmpeg.exe" "PE32+ executable.*x86-64"
 
+if [[ "$TARGET" != win ]]; then
+  step "Checking the Mac apps stay out of the Dock"
+  for a in "dist/mac/Video Trimmer.app" "dist/mac-arm64/Video Trimmer.app"; do
+    if [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$a/Contents/Info.plist" 2>/dev/null)" != true ]]; then
+      echo "LSUIElement is not set in $a" >&2; exit 1
+    fi
+    echo "ok  $a"
+  done
+fi
+
 step "Tidying up"
 cd dist
 [[ -f "VideoTrimmer-$VERSION-x64.dmg" ]] && mv "VideoTrimmer-$VERSION-x64.dmg" "VideoTrimmer-$VERSION-Intel.dmg"

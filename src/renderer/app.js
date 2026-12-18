@@ -1883,6 +1883,26 @@ vt.on('menu', (action) => {
 });
 vt.on('open-file', (file) => addVideos([file]));
 
+// Screen-sharing badge (top bar): green while screen sharing, recordings and
+// screenshots leave the window out, red while they show it. Click to switch.
+const captureBtn = $('btn-capture');
+let hiddenFromCapture = true;
+function showCapture(hidden) {
+  hiddenFromCapture = hidden;
+  captureBtn.classList.toggle('off', !hidden);
+  captureBtn.setAttribute('aria-pressed', String(hidden));
+  captureBtn.setAttribute('aria-label', hidden ? 'Hidden from screen sharing' : 'Visible to screen sharing');
+  captureBtn.title = hidden
+    ? 'Hidden from screen sharing, recordings and screenshots. Click to show it.'
+    : 'Visible to screen sharing, recordings and screenshots. Click to hide it.';
+  captureBtn.querySelector('use').setAttribute('href', hidden ? '#i-shield-on' : '#i-shield-off');
+}
+captureBtn.addEventListener('click', () => {
+  vt.setHideFromCapture(!hiddenFromCapture)
+    .then(showCapture)
+    .catch((err) => console.error('Could not change screen-sharing protection:', err.message));
+});
+
 // Window opacity (top bar). The main process applies it live and saves it on release.
 const opacityInput = $('opacity');
 function showOpacity(percent) {
@@ -1926,8 +1946,9 @@ if (settings.muted) setIcon($('btn-mute'), 'mute');
 document.body.classList.add('no-items');
 setupExportOptions();
 render();
-vt.ready().then(({ files, opacity, selfTest }) => {
+vt.ready().then(({ files, opacity, hideFromCapture, selfTest }) => {
   showOpacity(clampOpacity(opacity));
+  showCapture(hideFromCapture !== false);
   if (selfTest) runSelfTest({ ...selfTest, files });
   else if (files?.length) addVideos(files);
 });
@@ -1958,6 +1979,17 @@ async function runSelfTest({ out, files }) {
     report.steps.push({ name, pass, ...extra });
     if (!pass) report.ok = false;
   };
+  // The screen-sharing badge switches the setting both ways and shows it.
+  const badge = () => ({ off: captureBtn.classList.contains('off'), icon: captureBtn.querySelector('use').getAttribute('href') });
+  const startHidden = hiddenFromCapture;
+  captureBtn.click();
+  await until(() => hiddenFromCapture !== startHidden, 5000);
+  const flipped = badge();
+  captureBtn.click();
+  await until(() => hiddenFromCapture === startHidden, 5000);
+  step('screen-sharing badge', flipped.off === startHidden && badge().off === !startHidden
+    && flipped.icon === (startHidden ? '#i-shield-off' : '#i-shield-on'), { startHidden, flipped, now: badge() });
+
   addVideos(files);
   await until(() => items.length && items.every((it) => it.status !== 'loading'), 120000);
   step('all videos added', items.length > 1 && items.every((it) => it.status === 'ready'), { count: items.length, names: items.map((it) => it.name) });

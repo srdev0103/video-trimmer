@@ -1,5 +1,7 @@
 // Video Trimmer — main process: window, menus, files and ffmpeg jobs.
-import { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeTheme } from 'electron';
+// On macOS it has no Dock icon (LSUIElement): a menu bar icon shows the window
+// or quits, and the app menu stays (unseen) for its keyboard shortcuts.
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell, nativeImage, nativeTheme } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,6 +31,7 @@ const isFirstInstance = selfTest ? true : app.requestSingleInstanceLock();
 if (!isFirstInstance) app.quit();
 
 let win = null;
+let tray = null;
 let rendererReady = false;
 let pendingFiles = selfTest ? [selfTest.input] : filesFromArgv(process.argv);
 const videos = new Map(); // id → { path, info }
@@ -84,6 +87,7 @@ function setHideFromCapture(hide) {
   settings.hideFromCapture = hide;
   saveSettings();
   if (win && !win.isDestroyed()) win.setContentProtection(hide);
+  return hide;
 }
 
 // The whole window, contents included, drawn see-through: the window's alpha on
@@ -134,7 +138,7 @@ function createWindow() {
   });
   win.setContentProtection(settings.hideFromCapture); // before the window is first shown
   win.loadFile(path.join(appRoot, 'src', 'renderer', 'index.html'));
-  if (!selfTest) win.once('ready-to-show', () => win.show());
+  if (!selfTest) win.once('ready-to-show', showWindow);
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('close', (e) => {
@@ -153,6 +157,16 @@ function createWindow() {
   win.on('closed', () => {
     win = null;
   });
+}
+
+// Brings the window forward. Without a Dock icon on macOS the app has to
+// make itself the active one, or the window would open behind others.
+function showWindow() {
+  if (!win || win.isDestroyed()) createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (isMac) app.focus({ steal: true });
 }
 
 function send(channel, ...args) {
@@ -197,13 +211,6 @@ function buildMenu() {
         { label: 'Zoom Timeline Out', accelerator: 'CmdOrCtrl+-', click: menu('zoom-out') },
         { label: 'Show Whole Timeline', accelerator: 'CmdOrCtrl+0', click: menu('zoom-fit') },
         { type: 'separator' },
-        {
-          label: 'Hide from Screen Sharing',
-          type: 'checkbox',
-          checked: settings.hideFromCapture,
-          click: (item) => setHideFromCapture(item.checked),
-        },
-        { type: 'separator' },
         { role: 'togglefullscreen' },
         ...(app.isPackaged ? [] : [{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }]),
       ],
@@ -215,6 +222,24 @@ function buildMenu() {
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// macOS menu bar icon: the way back to the window, since there is no Dock icon.
+function trayImage() {
+  const image = nativeImage.createFromPath(path.join(appRoot, 'src', 'assets', 'trayTemplate.png'));
+  image.setTemplateImage(true);
+  return image;
+}
+
+function createTray() {
+  tray = new Tray(trayImage());
+  tray.setToolTip('Video Trimmer');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Show Video Trimmer', click: showWindow },
+    { label: 'Add Videos…', click: () => { showWindow(); send('menu', 'open'); } },
+    { type: 'separator' },
+    { label: 'Quit Video Trimmer', click: () => app.quit() },
+  ]));
 }
 
 // ---------------------------------------------------------------- opening files from the OS
@@ -234,10 +259,7 @@ function filesFromArgv(argv) {
 function openFromOS(filePath) {
   if (rendererReady) send('open-file', filePath);
   else pendingFiles.push(filePath);
-  if (win) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
+  if (win && rendererReady) showWindow();
 }
 
 app.on('open-file', (e, filePath) => {
@@ -248,10 +270,7 @@ app.on('open-file', (e, filePath) => {
 app.on('second-instance', (_e, argv) => {
   const files = filesFromArgv(argv);
   if (files.length) files.forEach(openFromOS);
-  else if (win) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
+  else if (win) showWindow();
 });
 
 // ---------------------------------------------------------------- IPC
@@ -260,10 +279,17 @@ ipcMain.handle('app:ready', () => {
   rendererReady = true;
   const files = pendingFiles;
   pendingFiles = [];
-  return { files, platform: process.platform, opacity: settings.opacity, selfTest: selfTest ? { out: selfTest.out } : null };
+  return {
+    files,
+    platform: process.platform,
+    opacity: settings.opacity,
+    hideFromCapture: settings.hideFromCapture,
+    selfTest: selfTest ? { out: selfTest.out } : null,
+  };
 });
 
 ipcMain.handle('window:opacity', (_e, percent, save) => setOpacity(percent, save === true));
+ipcMain.handle('window:hide-from-capture', (_e, hide) => setHideFromCapture(hide === true));
 
 ipcMain.handle('dialog:open', async () => {
   const result = await dialog.showOpenDialog(win, {
@@ -343,8 +369,10 @@ ipcMain.handle('selftest:snapshot', async (_e, name) => {
 
 ipcMain.on('selftest:report', (_e, report) => {
   if (!selfTest) return;
-  process.stdout.write(`VT_SELFTEST ${JSON.stringify(report)}\n`);
-  app.exit(report?.ok ? 0 : 1);
+  const trayIcon = !isMac || !trayImage().isEmpty(); // the menu bar icon ships with the app
+  const ok = !!report?.ok && trayIcon;
+  process.stdout.write(`VT_SELFTEST ${JSON.stringify({ ...report, ok, trayIcon })}\n`);
+  app.exit(ok ? 0 : 1);
 });
 
 ipcMain.handle('video:load', async (_e, filePath) => {
@@ -528,14 +556,20 @@ app.whenReady().then(() => {
       app.exit(1);
     }, 600000);
   }
+  if (isMac) app.dock?.hide(); // LSUIElement already keeps it out of the Dock; this covers `npm start`
   nativeTheme.themeSource = 'dark';
   loadSettings();
   handleProtocol();
   buildMenu();
   createWindow();
+  if (isMac && !selfTest) createTray();
 });
 
 app.on('window-all-closed', () => app.quit());
+// Opened again from Finder, Spotlight or Launchpad while running: bring the window forward.
+app.on('activate', () => {
+  if (win && !selfTest) showWindow();
+});
 
 app.on('will-quit', () => {
   proxyJob?.abort();
