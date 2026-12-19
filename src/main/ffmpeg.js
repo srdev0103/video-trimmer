@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FORMATS, canCutLosslessly } from '../shared/formats.js';
+import { BLUR_STRENGTHS } from '../shared/edit-model.js';
 
 export { FORMATS };
 
@@ -251,9 +252,64 @@ export function videoFilters({ resolution, codec, info }) {
 }
 
 /**
+ * When a blurred area shows in the exported video: its source times mapped
+ * onto the joined parts, as [from, to) windows in seconds of the output.
+ */
+export function blurWindows(area, ranges) {
+  const windows = [];
+  let offset = 0;
+  for (const r of ranges) {
+    const a = Math.max(area.start, r.start);
+    const b = Math.min(area.end, r.end);
+    if (b - a > 0.0005) {
+      const from = offset + a - r.start;
+      const last = windows[windows.length - 1];
+      if (last && Math.abs(last[1] - from) < 0.0005) last[1] = offset + b - r.start;
+      else windows.push([from, offset + b - r.start]);
+    }
+    offset += r.end - r.start;
+  }
+  return windows;
+}
+
+/**
+ * The filters that blur the painted areas of the joined, scaled picture.
+ * Each area's mask is an RGBA image (painted = opaque) given as its own
+ * input; it is stretched over the picture, so any size with the same shape
+ * works. The whole frame is blurred, then only the painted part of that
+ * blurred copy is laid over the picture, only while the area is shown.
+ */
+function blurFilters(blurs, { from, to, firstInput, ranges, total, shortSide, tenBit }) {
+  const graph = [];
+  blurs.forEach((area, k) => {
+    const windows = blurWindows(area, ranges);
+    const whole = windows.length === 1 && windows[0][0] <= 0.0005 && windows[0][1] >= total - 0.0005;
+    const t = (x) => Math.max(0, x - 0.0005).toFixed(4); // frames are on exact times: keep [from, to)
+    const enable = whole ? '' : `:enable='${windows.map(([a, b]) => `gte(t,${t(a)})*lt(t,${t(b)})`).join('+')}'`;
+    const sigma = Math.max(0.5, Math.round((BLUR_STRENGTHS[area.strength] ?? BLUR_STRENGTHS.medium) * shortSide * 10) / 10);
+    const input = k === 0 ? from : `bl${k}`;
+    const output = k === blurs.length - 1 ? to : `bl${k + 1}`;
+    graph.push(
+      `[${firstInput + k}:v]format=rgba,alphaextract[mask${k}]`,
+      `[${input}]split[base${k}][soft${k}]`,
+      `[soft${k}]gblur=sigma=${sigma}:steps=2${enable}[blurred${k}]`,
+      `[mask${k}][blurred${k}]scale2ref=w=iw:h=ih:flags=bicubic[fit${k}][ref${k}]`,
+      `[ref${k}]format=yuva420p[alpha${k}]`,
+      `[alpha${k}][fit${k}]alphamerge[patch${k}]`,
+      `[base${k}][patch${k}]overlay=format=${tenBit ? 'yuv420p10' : 'yuv420'}${enable}[${output}]`,
+    );
+  });
+  return graph;
+}
+
+/** The blurred areas an export applies: those with a mask that show in a kept part. */
+const activeBlurs = (job, ranges) => (job.blurs || []).filter((b) => b.mask && blurWindows(b, ranges).length);
+
+/**
  * Plans an export as a list of ffmpeg runs.
  *   job: { input, output, ranges:[{start,end}], mode:'precise'|'fast',
- *          format, codec, quality, resolution, includeAudio }
+ *          format, codec, quality, resolution, includeAudio,
+ *          blurs:[{ mask (RGBA image path), start, end, strength }] }
  *   info: probe() result for the input
  * Returns { steps: [{ args, duration, weight }], tempFiles: [path], tempDir? }
  */
@@ -264,8 +320,9 @@ export function planExport(job, info, tempDir) {
     throw new Error('Choose a different file name. The export cannot replace the video it is cut from.');
   }
   const total = ranges.reduce((s, r) => s + (r.end - r.start), 0);
-  // A lossless cut of a TV recording or DVD file would drift: re-encode it.
-  if (job.mode === 'fast' && !canCutLosslessly(info)) {
+  // A lossless cut of a TV recording or DVD file would drift, and blurring
+  // changes the picture: re-encode those.
+  if (job.mode === 'fast' && (!canCutLosslessly(info) || (info.video && activeBlurs(job, ranges).length))) {
     const ext = path.extname(output).slice(1).toLowerCase();
     return planPrecise({ ...job, format: FORMATS[ext] ? ext : 'mkv' }, info, total); // (mkv: no MP4-only options)
   }
@@ -327,6 +384,8 @@ function planPrecise(job, info, total) {
     const from = Math.max(0, r.start - lead);
     args.push('-ss', sec(from), '-t', sec(r.end - from + 1), '-i', input);
   }
+  const blurs = withVideo ? activeBlurs(job, ranges) : [];
+  for (const b of blurs) args.push('-i', b.mask);
 
   const graph = [];
   let joinInputs = '';
@@ -343,7 +402,19 @@ function planPrecise(job, info, total) {
     }
   });
   graph.push(`${joinInputs}concat=n=${ranges.length}:v=${withVideo ? 1 : 0}:a=${withAudio ? 1 : 0}${withVideo ? '[vj]' : ''}${withAudio ? '[aj]' : ''}`);
-  if (withVideo) graph.push(`[vj]${videoFilters({ resolution: job.resolution, codec, info })}[v]`);
+  if (withVideo) {
+    graph.push(`[vj]${videoFilters({ resolution: job.resolution, codec, info })}[${blurs.length ? 'scaled' : 'v'}]`);
+    if (blurs.length) {
+      const v = info.video;
+      const target = Number(job.resolution) || 0;
+      const short = Math.min(v.displayWidth || v.width, v.displayHeight || v.height) || 720;
+      graph.push(...blurFilters(blurs, {
+        from: 'scaled', to: 'v', firstInput: ranges.length, ranges, total,
+        shortSide: target ? Math.min(target, short) : short,
+        tenBit: codec === 'hevc' && v.tenBit,
+      }));
+    }
+  }
   args.push('-filter_complex', graph.join(';'));
   if (withVideo) args.push('-map', '[v]', ...VIDEO_ENCODERS[codec](quality), '-r', rate);
   if (withAudio) args.push('-map', '[aj]', ...AUDIO_ENCODERS[format.audio](quality));

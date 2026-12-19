@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import * as ff from '../src/main/ffmpeg.js';
 
 const FFMPEG = process.env.VIDEO_TRIMMER_FFMPEG || 'ffmpeg';
@@ -175,4 +176,80 @@ test('Precise exports default to High quality at the original size', async () =>
   assert.deepEqual([out.video.width, out.video.height], [1280, 720]);
   const crf = (q) => { const a = ff.planExport({ input: f('long.mp4'), output: f('x.mp4'), mode: 'precise', format: 'mp4', codec: 'h264', quality: q, ranges: [{ start: 0, end: 1 }] }, { ...out, format: 'mov,mp4' }).steps[0].args; return Number(a[a.indexOf('-crf') + 1]); };
   assert.ok(crf('high') < crf('balanced') && crf('balanced') < crf('small'), 'each step keeps more detail than the next');
+});
+
+/** A mask like the window paints: RGBA, opaque white inside the box (fractions of the picture), clear elsewhere. */
+function maskPng(file, w, h, [x0, y0, x1, y1]) {
+  const rows = [];
+  for (let y = 0; y < h; y++) {
+    const row = Buffer.alloc(1 + w * 4);
+    for (let x = 0; x < w; x++) {
+      const inside = x >= x0 * w && x < x1 * w && y >= y0 * h && y < y1 * h;
+      row.writeUInt32BE(inside ? 0xffffffff : 0xffffff00, 1 + x * 4);
+    }
+    rows.push(row);
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([Buffer.from(type), data])));
+    return Buffer.concat([len, Buffer.from(type), data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 6, 0, 0, 0], 8);
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]));
+}
+
+/** PSNR (dB) of a region of two videos, over a stretch of time. */
+async function regionPsnr(a, b, [x0, y0, x1, y1], from, to) {
+  const crop = `crop=iw*${x1 - x0}:ih*${y1 - y0}:iw*${x0}:ih*${y0}`;
+  const { stderr } = await ff.runFfmpeg(FFMPEG, ['-hide_banner', '-ss', String(from), '-t', String(to - from), '-i', a,
+    '-ss', String(from), '-t', String(to - from), '-i', b, '-lavfi', `[0:v]${crop}[x];[1:v]${crop}[y];[x][y]psnr`, '-f', 'null', '-']);
+  const m = /average:([\d.]+|inf)/.exec(stderr);
+  return m[1] === 'inf' ? 99 : Number(m[1]);
+}
+
+test('blurred areas: windows follow the joined parts', () => {
+  const ranges = [{ start: 1, end: 4 }, { start: 6, end: 9 }];
+  assert.deepEqual(ff.blurWindows({ start: 2, end: 7 }, ranges), [[1, 4]], 'touching windows join');
+  assert.deepEqual(ff.blurWindows({ start: 0, end: 2 }, ranges), [[0, 1]]);
+  assert.deepEqual(ff.blurWindows({ start: 3, end: 3.5 }, ranges), [[2, 2.5]]);
+  assert.deepEqual(ff.blurWindows({ start: 4, end: 6 }, ranges), [], 'only in a removed part');
+  assert.deepEqual(ff.blurWindows({ start: 0, end: 10 }, [{ start: 0, end: 2 }, { start: 3, end: 5 }]), [[0, 4]]);
+});
+
+test('blurred areas: only the painted part, only while it is shown, at any output size', async () => {
+  const box = [0.25, 0.25, 0.75, 0.75];
+  maskPng(f('mask.png'), 320, 180, box); // half the picture's size: it is stretched to fit
+  const ranges = [{ start: 1, end: 4 }, { start: 6, end: 9 }];
+  const job = { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'high', ranges };
+  const blurs = [{ mask: f('mask.png'), start: 2.5, end: 6.5, strength: 'strong' }];
+  const plain = await exportTo('plain.mp4', job);
+  const blurred = await exportTo('blurred.mp4', { ...job, blurs });
+  near(blurred.duration, plain.duration, 0.05, 'same length');
+  assert.deepEqual([blurred.video.width, blurred.video.height], [640, 360]);
+  // Output time: 0–3 s is source 1–4 (blurred from 1.5 s), 3–6 s is source 6–9 (blurred until 3.5 s).
+  const inside = [0.3, 0.3, 0.7, 0.7];
+  const outside = [0, 0, 1, 0.2];
+  const p = (region, from, to) => regionPsnr(f('blurred.mp4'), f('plain.mp4'), region, from, to);
+  assert.ok((await p(inside, 1.6, 3.4)) < 30, 'the painted part is blurred while it is shown');
+  assert.ok((await p(inside, 0, 1.4)) > 38, 'not before');
+  assert.ok((await p(inside, 3.7, 6)) > 38, 'not after');
+  assert.ok((await p(outside, 0, 6)) > 38, 'the rest of the picture is untouched');
+
+  // Fast exports can't blur: they become precise. A blur only in a removed part changes nothing.
+  const fast = ff.planExport({ input: f('landscape.mp4'), output: f('x.mp4'), ...job, mode: 'fast', blurs }, await info('landscape.mp4'));
+  assert.ok(fast.steps[0].args.includes('-filter_complex') && fast.steps[0].args.join(' ').includes('gblur'));
+  const unseen = ff.planExport({ input: f('landscape.mp4'), output: f('x.mp4'), ...job, blurs: [{ ...blurs[0], start: 4.2, end: 5.8 }] }, await info('landscape.mp4'));
+  assert.ok(!unseen.steps[0].args.join(' ').includes('gblur'));
+
+  // Smaller output: the blur scales with it. HDR kept as 10-bit H.265 stays 10-bit.
+  const small = await exportTo('blurred-small.mp4', { ...job, resolution: 240, blurs });
+  assert.deepEqual([small.video.width, small.video.height], [426, 240]);
+  const hdr = await exportTo('blurred-hdr.mp4', { ...job, codec: 'hevc', ranges: [{ start: 0, end: 2 }], blurs: [{ ...blurs[0], start: 0, end: 3 }] }, 'hdr.mp4');
+  assert.equal(hdr.video.pixFmt, 'yuv420p10le');
 });

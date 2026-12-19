@@ -42,6 +42,9 @@
       <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h.01M11 13h.01M15 13h.01M8 16h8"/></symbol>
       <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
       <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+      <symbol id="i-blur" viewBox="0 0 24 24"><path d="M12 2.7c-3.9 4.4-6.5 7.9-6.5 11.1a6.5 6.5 0 0 0 13 0c0-3.2-2.6-6.7-6.5-11.1z"/><path d="M9 14.5h.01M12 17h.01M15 14.5h.01M12 12h.01" stroke-width="2.6"/></symbol>
+      <symbol id="i-brush" viewBox="0 0 24 24"><path d="M18.4 2.6a2 2 0 0 1 2.9 2.9L12 14.8 9.2 12z"/><path d="M7.1 14.1c-2 0-3.5 1.6-3.5 3.6 0 1.4-.9 2.3-2.1 2.6 1.1.9 2.6 1.4 4 1.4a4.1 4.1 0 0 0 4.1-4.1z"/></symbol>
+      <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
       <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
@@ -83,6 +86,26 @@
     </aside>
     <section id="stage">
       <video id="video" preload="auto" playsinline disablepictureinpicture></video>
+      <!-- Blurred areas, over the picture itself (not the black bars around it) -->
+      <div id="blur-layer">
+        <div id="blur-areas"></div>
+        <div id="paint-tint"></div>
+        <div id="paint-surface"><div id="brush"></div></div>
+      </div>
+      <div id="paint-bar" hidden>
+        <div class="segmented" id="paint-tool" role="radiogroup">
+          <button data-tool="brush" role="radio" title="Paint where to blur (E switches)"><svg><use href="#i-brush"/></svg>Brush</button>
+          <button data-tool="erase" role="radio" title="Rub out painting (E switches)"><svg><use href="#i-eraser"/></svg>Eraser</button>
+        </div>
+        <label class="paint-size" title="Brush size ([ and ])"><span>Size</span><input type="range" id="brush-size" min="1" max="40" step="0.5"></label>
+        <div class="segmented" id="paint-strength" role="radiogroup" title="How strong the blur is">
+          <button data-strength="light" role="radio">Light</button>
+          <button data-strength="medium" role="radio">Medium</button>
+          <button data-strength="strong" role="radio">Strong</button>
+        </div>
+        <button class="btn" id="btn-paint-clear" title="Rub out all of this blur’s painting">Clear</button>
+        <button class="btn primary" id="btn-paint-done" title="Stop painting (Esc)">Done</button>
+      </div>
       <div id="audio-only"><svg><use href="#i-music"/></svg><span>Audio only</span></div>
 
       <div id="dropzone">
@@ -136,6 +159,37 @@
           section and press <kbd>Delete</kbd>.
         </p>
         <ol id="section-list"></ol>
+      </section>
+
+      <section class="panel" id="panel-blur">
+        <div class="panel-head">
+          <h2>Blur</h2>
+          <span class="count" id="blur-count"></span>
+        </div>
+        <p class="help" id="blur-help">
+          Hide a face, a number plate or a screen: click <b>Blur</b> under the video
+          (or press <kbd>D</kbd>) and paint over it. It stays blurred for the whole
+          video unless you shorten its time below.
+        </p>
+        <ol id="blur-list"></ol>
+        <div id="blur-detail" hidden>
+          <div class="field-row">
+            <label for="blur-from">From</label>
+            <input id="blur-from" class="time-input" spellcheck="false" autocomplete="off">
+            <button class="icon-btn" id="btn-blur-from-here" title="Start this blur at the playhead"><svg><use href="#i-mark-in"/></svg></button>
+          </div>
+          <div class="field-row">
+            <label for="blur-to">To</label>
+            <input id="blur-to" class="time-input" spellcheck="false" autocomplete="off">
+            <button class="icon-btn" id="btn-blur-to-here" title="End this blur at the playhead"><svg><use href="#i-mark-out"/></svg></button>
+          </div>
+          <div class="segmented three" id="blur-strength" role="radiogroup">
+            <button data-strength="light" role="radio">Light</button>
+            <button data-strength="medium" role="radio">Medium</button>
+            <button data-strength="strong" role="radio">Strong</button>
+          </div>
+        </div>
+        <button class="btn block" id="btn-blur-new"><svg><use href="#i-plus"/></svg>Paint a new blur</button>
       </section>
 
       <section class="panel" id="panel-export">
@@ -208,6 +262,7 @@
         <button class="tool" id="btn-split" title="Split at the playhead (S)"><svg><use href="#i-scissors"/></svg><span>Split</span></button>
         <button class="tool" id="btn-mark-out" title="Set end at the playhead (O)"><svg><use href="#i-mark-out"/></svg><span>End</span></button>
         <button class="tool danger" id="btn-remove" title="Remove or restore the section under the playhead (Delete)"><svg><use href="#i-trash"/></svg><span>Remove</span></button>
+        <button class="tool" id="btn-blur" title="Blur part of the picture: paint over it (D)"><svg><use href="#i-blur"/></svg><span>Blur</span></button>
         <span class="divider"></span>
         <button class="icon-btn" id="btn-undo" title="Undo"><svg><use href="#i-undo"/></svg></button>
         <button class="icon-btn" id="btn-redo" title="Redo"><svg><use href="#i-redo"/></svg></button>
@@ -232,6 +287,7 @@
           <div id="track-clip">
             <div id="thumbs"></div>
             <div id="segs"></div>
+            <div id="blur-spans"></div>
             <div class="dim" id="dim-left"></div>
             <div class="dim" id="dim-right"></div>
           </div>

@@ -113,3 +113,47 @@ test('edits are never mutated', () => {
   M.toggleRemoved(M.splitAt(M.setOut(M.setIn(e, 1), 9), 5), 0);
   assert.equal(JSON.stringify(e), snapshot);
 });
+
+test('blurred areas: add, paint, change and remove, without touching the cuts', () => {
+  let e = M.splitAt(M.createEdit(10), 4);
+  assert.deepEqual(M.blursOf(e), []);
+  e = M.addBlur(e, { aspect: 16 / 9 });
+  const [area] = M.blursOf(e);
+  assert.deepEqual([area.id, area.start, area.end, area.strength], [1, 0, 10, 'medium']);
+  assert.ok(M.coversWholeVideo(e, area));
+  assert.equal(M.paintedBlurs(e).length, 0, 'nothing painted yet');
+
+  const before = e;
+  e = M.addStroke(e, 1, { size: 0.05, points: [[0.2, 0.5], [0.123456, 2]] });
+  assert.notEqual(e, before);
+  assert.equal(before.blurs[0].strokes.length, 0, 'edits are never changed in place');
+  assert.deepEqual(e.blurs[0].strokes[0], { erase: false, size: 0.05, points: [[0.2, 0.5], [0.1235, 1.5]] });
+  assert.equal(M.paintedBlurs(e).length, 1);
+  assert.equal(M.addStroke(e, 1, { size: 0.05, points: [] }), e, 'an empty stroke changes nothing');
+  assert.equal(M.addStroke(e, 99, { size: 0.05, points: [[0, 0]] }), e, 'no such area');
+
+  e = M.setBlurStrength(e, 1, 'strong');
+  assert.equal(e.blurs[0].strength, 'strong');
+  assert.equal(M.setBlurStrength(e, 1, 'nonsense'), e);
+
+  e = M.setBlurTimes(e, 1, { start: 2.5 });
+  e = M.setBlurTimes(e, 1, { end: 6 });
+  assert.deepEqual([e.blurs[0].start, e.blurs[0].end], [2.5, 6]);
+  e = M.setBlurTimes(e, 1, { start: 8 }); // past the end: the end moves along
+  assert.deepEqual([e.blurs[0].start, e.blurs[0].end], [8, 10]);
+  e = M.setBlurTimes(e, 1, { end: 1 }); // before the start: the start moves along
+  assert.deepEqual([e.blurs[0].start, e.blurs[0].end], [0, 1]);
+
+  e = M.addBlur(e, { start: 3, end: 5, strength: 'light' });
+  assert.deepEqual(M.blursOf(e).map((b) => b.id), [1, 2]);
+  e = M.setOut(M.setIn(e, 1), 9);
+  assert.equal(M.blursOf(e).length, 2, 'trimming keeps the blurs');
+  e = M.removeBlur(e, 1);
+  assert.deepEqual(M.blursOf(e).map((b) => b.id), [2]);
+  assert.equal(M.newBlurId(e), 3);
+  e = M.clearStrokes(M.addStroke(e, 2, { size: 0.1, points: [[0.5, 0.5]] }), 2);
+  assert.equal(M.blursOf(e)[0].strokes.length, 0);
+  e = M.addStroke(e, 2, { erase: true, size: 0.1, points: [[0.5, 0.5]] });
+  assert.equal(M.paintedBlurs(e).length, 0, 'only erasing paints nothing');
+  assert.deepEqual(M.keptRanges(e), [{ start: 1, end: 9 }]);
+});

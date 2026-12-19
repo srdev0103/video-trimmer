@@ -510,13 +510,22 @@ ipcMain.handle('export:start', async (_e, job) => {
   const controller = new AbortController();
   exportJob = { controller, output: job.output };
   const started = Date.now();
-  const needsTemp = job.mode === 'fast' && job.ranges.length > 1;
+  // Blurred areas come as painted masks (PNG bytes); ffmpeg reads them from files.
+  const masks = (Array.isArray(job.blurs) ? job.blurs : []).filter((b) => b?.mask instanceof Uint8Array && isPng(b.mask));
+  const needsTemp = (job.mode === 'fast' && job.ranges.length > 1) || masks.length > 0;
   let tempDir = null;
   try {
     if (needsTemp) tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'video-trimmer-export-'));
+    const blurs = [];
+    for (const [i, b] of masks.entries()) {
+      const file = path.join(tempDir, `blur-${i}.png`);
+      await fs.promises.writeFile(file, b.mask);
+      blurs.push({ mask: file, start: Number(b.start) || 0, end: Number(b.end) || 0, strength: String(b.strength) });
+    }
+    if (controller.signal.aborted) return { ok: false, cancelled: true };
     let plan;
     try {
-      plan = ff.planExport({ ...job, input: v.path }, v.info, tempDir);
+      plan = ff.planExport({ ...job, blurs, input: v.path }, v.info, tempDir);
     } catch (err) {
       return { ok: false, error: err.message };
     }
@@ -535,6 +544,8 @@ ipcMain.handle('export:start', async (_e, job) => {
     if (tempDir) await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+const isPng = (bytes) => bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
 
 // Windows keeps a file locked for a moment after ffmpeg is killed.
 async function removeWithRetry(file) {

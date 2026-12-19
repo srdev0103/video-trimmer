@@ -37,6 +37,25 @@ adds Start-menu and desktop shortcuts. Uninstall it from **Settings → Apps**.
 4. **Preview and export.** Press **Preview result** (or **P**) to watch only the
    parts you keep. Then choose the export settings and click **Export video**.
 
+### Blur part of the picture
+
+Hide a face, a number plate or a screen:
+
+1. Click **Blur** under the video (or press **D**) and paint over the part to
+   hide. The painted part is blurred right away in the player; a light blue
+   tint shows where you painted. **[** and **]** change the brush size, the
+   **Eraser** (or **E**) rubs painting out, and **Light / Medium / Strong**
+   sets how strong the blur is. Click **Done** (or press Esc) when finished.
+2. A blur covers the whole video. To blur only while something is on screen,
+   select it in the **Blur** panel on the right and set its **From** and **To**
+   times (the buttons next to them use the playhead).
+3. **Paint a new blur** starts another one, with its own times and strength.
+   Each stroke can be undone with ⌘Z / Ctrl+Z.
+
+The painted area stays where you painted it: it doesn't follow something that
+moves. Blurring re-encodes the video, so a video with a blur is always
+exported **Precise**, even in Fast mode.
+
 ### Several videos at once
 
 1. **Add them all.** Drop several videos, or a whole folder, onto the window,
@@ -163,7 +182,7 @@ Set `VIDEO_TRIMMER_FFMPEG=/path/to/ffmpeg` to use a different ffmpeg.
   (streams the open video to the player with seeking support; only files you
   opened are served).
 - `src/renderer/` — the window: player, timeline, sidebar, export dialog.
-- `src/shared/` — the edit model (start/end, splits, removed sections), time
+- `src/shared/` — the edit model (start/end, splits, removed sections, blurred areas), time
   formatting and the export formats, used by both sides and by the tests.
 - `scripts/` — ffmpeg download and icon drawing.
 

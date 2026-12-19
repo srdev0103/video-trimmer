@@ -93,7 +93,7 @@ const frameEnd = (t) => Math.min(duration(), (Math.floor(t * S.fps + 1e-3) + 1) 
 const snapFrame = (t) => clamp(Math.round(t * S.fps) / S.fps, 0, duration());
 
 function loadSettings() {
-  const defaults = { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'high', resolution: 0, includeAudio: true, muted: false, version: 2 };
+  const defaults = { mode: 'precise', format: 'mp4', codec: 'h264', quality: 'high', resolution: 0, includeAudio: true, muted: false, brushSize: 0.06, version: 2 };
   try {
     const saved = JSON.parse(localStorage.getItem('vt.settings') || '{}');
     // Version 1 started everyone on "Balanced", which softened fine detail: move that default to "High" once.
@@ -210,6 +210,7 @@ function activate(item) {
   }
   stash();
   stopPreview();
+  resetPaint();
   video.pause();
   clearTimeout(loadTimer);
   active = item;
@@ -256,6 +257,7 @@ function showFileInfo(desc) {
 /** Nothing open in the editor (the list is empty, or nothing in it can be opened). */
 function clearEditor() {
   stopPreview();
+  resetPaint();
   video.pause();
   clearTimeout(loadTimer);
   active = null;
@@ -333,9 +335,9 @@ function stepVideo(dir) {
 function editSummary(item) {
   const edit = item === active ? S.edit : item.edit;
   const total = item.desc?.info.duration ?? 0;
-  if (!edit) return { kept: total, total, parts: 1, untouched: true };
+  if (!edit) return { kept: total, total, parts: 1, untouched: true, blurs: 0 };
   const ranges = M.keptRanges(edit);
-  return { kept: M.totalLength(ranges), total: edit.duration, parts: ranges.length, untouched: M.isUntouched(edit) };
+  return { kept: M.totalLength(ranges), total: edit.duration, parts: ranges.length, untouched: M.isUntouched(edit), blurs: M.paintedBlurs(edit).length };
 }
 
 function renderClips() {
@@ -396,10 +398,11 @@ function renderClips() {
     else if (item.status === 'error') meta.textContent = 'Can’t be opened';
     else {
       const sum = editSummary(item);
-      if (sum.untouched) meta.textContent = `${formatLength(sum.total)} · not trimmed`;
+      const blurred = sum.blurs ? ' · blurred' : '';
+      if (sum.untouched) meta.textContent = `${formatLength(sum.total)} · ${sum.blurs ? 'blurred' : 'not trimmed'}`;
       else if (!sum.parts) meta.textContent = 'Everything removed';
       else {
-        meta.textContent = `${formatLength(sum.kept)} / ${formatLength(sum.total)}${sum.parts > 1 ? ` · ${sum.parts} parts` : ''}`;
+        meta.textContent = `${formatLength(sum.kept)} / ${formatLength(sum.total)}${sum.parts > 1 ? ` · ${sum.parts} parts` : ''}${blurred}`;
         meta.title = `${formatLength(sum.kept)} kept of ${formatLength(sum.total)}${sum.parts > 1 ? `, in ${sum.parts} parts joined together` : ''}`;
         meta.classList.add('trimmed');
       }
@@ -735,6 +738,7 @@ function render() {
   renderSidebar();
   renderToolbar();
   renderClips();
+  renderBlurs();
 }
 
 function renderToolbar() {
@@ -747,6 +751,10 @@ function renderToolbar() {
   $('btn-redo').disabled = !ready || !history.redo.length;
   $('btn-undo').title = `Undo (${modKey()}${isMac() ? '' : '+'}Z)`;
   $('btn-redo').title = isMac() ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Y)';
+  const picture = ready && Boolean(S.video?.info.video);
+  $('btn-blur').disabled = !picture;
+  $('btn-blur').classList.toggle('blur-on', paint.on);
+  $('btn-blur').title = paint.on ? 'Stop painting (D or Esc)' : 'Blur part of the picture: paint over it (D)';
   $('btn-preview').classList.toggle('active', S.previewing);
   setIcon($('btn-preview'), S.previewing ? 'stop' : 'preview');
   $('btn-preview').querySelector('span').textContent = S.previewing ? 'Stop preview' : 'Preview result';
@@ -774,6 +782,7 @@ function renderPlayhead() {
   const t = now();
   $('tc-current').textContent = formatTime(t);
   if (!S.ready) return;
+  renderBlurTime();
   const x = xOf(t);
   const ph = $('playhead');
   ph.style.transform = `translateX(${x}px)`;
@@ -792,6 +801,7 @@ function renderTimeline() {
   if (!S.ready) {
     $('segs').replaceChildren();
     $('splits').replaceChildren();
+    $('blur-spans').replaceChildren();
     $('thumbs').replaceChildren();
     for (const id of ['dim-left', 'dim-right', 'sel-frame', 'handle-in', 'handle-out', 'playhead']) $(id).hidden = true;
     $('scrollbar').classList.add('full');
@@ -802,6 +812,7 @@ function renderTimeline() {
   renderSegments();
   renderTrim();
   renderSplits();
+  renderBlurSpans();
   renderThumbs();
   renderScrollbar();
   lastCurrent = -2;
@@ -1060,6 +1071,7 @@ function renderSidebar() {
     $('sel-length').textContent = '–';
     $('section-list').replaceChildren();
     $('section-count').textContent = '';
+    renderBlurPanel();
     renderExportPanel();
     return;
   }
@@ -1097,6 +1109,7 @@ function renderSidebar() {
     })
     : [];
   $('section-list').replaceChildren(...items);
+  renderBlurPanel();
   renderExportPanel();
 }
 
@@ -1139,6 +1152,462 @@ for (const [id, which] of [['in-start', 'in'], ['in-end', 'out']]) {
   input.addEventListener('change', () => commitTimeInput(input, which));
   input.addEventListener('focus', () => input.select());
 }
+
+// ---------------------------------------------------------------- blurred areas
+//
+// Painted areas of the picture that the export blurs (see edit-model.js).
+// The preview shows each one as the picture behind it, blurred by the
+// compositor (backdrop-filter) and cut to the painted shape by a mask image,
+// so playback costs nothing extra. In paint mode the pointer paints into one
+// area; each stroke is one undo step.
+
+const paint = {
+  on: false,
+  selected: null, // id of the area shown in the sidebar and painted into; null: the next stroke starts a new one
+  tool: 'brush',
+  size: clamp(Number(settings.brushSize) || 0.06, 0.01, 0.4), // brush diameter, as a fraction of the picture's width
+  strength: 'medium', // for the next new area
+  stroke: null, // { pointerId, areaId, erase, size, points } while painting a stroke
+  pointer: null, // last pointer position over the picture, for the brush outline
+};
+const STRENGTH_NAMES = { light: 'Light', medium: 'Medium', strong: 'Strong' };
+
+const blurAreas = () => (S.ready ? M.blursOf(S.edit) : []);
+const selectedArea = () => blurAreas().find((b) => b.id === paint.selected) ?? null;
+
+/** Where the picture is in the stage: the video is letterboxed to fit it. */
+function pictureRect() {
+  const stage = $('stage');
+  const W = stage.clientWidth;
+  const H = stage.clientHeight;
+  const v = S.video?.info.video;
+  const vw = video.videoWidth || v?.displayWidth || 16;
+  const vh = video.videoHeight || v?.displayHeight || 9;
+  const scale = Math.min(W / vw, H / vh);
+  return { left: (W - vw * scale) / 2, top: (H - vh * scale) / 2, width: vw * scale, height: vh * scale };
+}
+const pictureAspect = () => {
+  const r = pictureRect();
+  return r.width / r.height || 16 / 9;
+};
+
+/** An area's painting on a w×h canvas: white where painted, with softened edges. */
+function drawMask(area, w, h) {
+  const hard = document.createElement('canvas');
+  hard.width = w;
+  hard.height = h;
+  const ctx = hard.getContext('2d');
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#fff';
+  for (const s of area.strokes) {
+    ctx.globalCompositeOperation = s.erase ? 'destination-out' : 'source-over';
+    const [first, ...rest] = s.points;
+    ctx.beginPath();
+    if (!rest.length) {
+      ctx.arc(first[0] * w, first[1] * h, (s.size * w) / 2, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    ctx.lineWidth = s.size * w;
+    ctx.moveTo(first[0] * w, first[1] * h);
+    for (const [x, y] of rest) ctx.lineTo(x * w, y * h);
+    ctx.stroke();
+  }
+  const soft = document.createElement('canvas');
+  soft.width = w;
+  soft.height = h;
+  const sctx = soft.getContext('2d', { willReadFrequently: true });
+  sctx.filter = `blur(${Math.max(0.6, w * 0.003).toFixed(2)}px)`;
+  sctx.drawImage(hard, 0, 0);
+  return soft;
+}
+
+function isBlank(canvas) {
+  const { data } = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 3; i < data.length; i += 4) if (data[i] > 2) return false;
+  return true;
+}
+
+// Preview masks, by area (areas never change: a change makes a new one).
+const maskCache = new WeakMap();
+function maskUrl(area, w, h) {
+  const key = `${w}x${h}`;
+  const hit = maskCache.get(area);
+  if (hit?.key === key) return hit.url;
+  const url = drawMask(area, w, h).toDataURL('image/png');
+  maskCache.set(area, { key, url });
+  return url;
+}
+
+/** The areas as shown, with the stroke being painted right now drawn in. */
+function shownAreas() {
+  const list = blurAreas();
+  const s = paint.stroke;
+  if (!s) return list;
+  const stroke = { erase: s.erase, size: s.size, points: s.points };
+  if (s.areaId == null) return [...list, { id: 0, start: 0, end: duration(), strength: paint.strength, strokes: [stroke] }];
+  return list.map((a) => (a.id === s.areaId ? { ...a, strokes: [...a.strokes, stroke] } : a));
+}
+
+function renderBlurs() {
+  const holder = $('blur-areas');
+  const tint = $('paint-tint');
+  if (!S.ready || !S.video?.info.video) {
+    holder.replaceChildren();
+    tint.style.maskImage = 'none';
+    return;
+  }
+  const rect = pictureRect();
+  Object.assign($('blur-layer').style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  // Masks at up to 720 px wide: their edges are soft anyway.
+  const mw = Math.max(16, Math.round(Math.min(rect.width, 720)));
+  const mh = Math.max(9, Math.round((mw * rect.height) / rect.width));
+  const short = Math.min(rect.width, rect.height);
+  const areas = shownAreas();
+  const nodes = [];
+  let tintUrl = null;
+  for (const a of areas) {
+    if (!a.strokes.length) continue;
+    const url = maskUrl(a, mw, mh);
+    // While painting, the area being painted is tinted, so you can see where you painted.
+    const target = paint.stroke ? (paint.stroke.areaId ?? 0) : paint.selected;
+    if (paint.on && a.id === target) tintUrl = url;
+    if (!M.isPainted(a)) continue;
+    const node = holder.querySelector(`[data-id="${a.id}"]`) ?? el('div', { class: 'blur-area', dataset: { id: a.id } });
+    if (node.maskUrl !== url) {
+      node.maskUrl = url;
+      node.style.maskImage = `url("${url}")`;
+      node.style.webkitMaskImage = `url("${url}")`;
+    }
+    node.style.backdropFilter = `blur(${(M.BLUR_STRENGTHS[a.strength] * short).toFixed(1)}px)`;
+    node.area = a;
+    nodes.push(node);
+  }
+  const kids = [...holder.children];
+  if (kids.length !== nodes.length || nodes.some((n, i) => n !== kids[i])) holder.replaceChildren(...nodes);
+  if (tint.maskUrl !== tintUrl) {
+    tint.maskUrl = tintUrl;
+    tint.style.maskImage = tint.style.webkitMaskImage = tintUrl ? `url("${tintUrl}")` : 'none';
+  }
+  tint.hidden = !tintUrl;
+  renderBlurTime();
+  renderBrush();
+}
+
+let blurRaf = 0;
+function scheduleBlurRender() {
+  if (!blurRaf) blurRaf = requestAnimationFrame(() => {
+    blurRaf = 0;
+    renderBlurs();
+  });
+}
+
+/** Each area shows only between its start and end. */
+function renderBlurTime() {
+  const t = now();
+  for (const node of $('blur-areas').children) {
+    const a = node.area;
+    node.hidden = Boolean(a) && !(t >= a.start - 0.0005 && t < a.end - 0.0005);
+  }
+}
+
+function renderBlurSpans() {
+  const nodes = [];
+  for (const a of blurAreas()) {
+    if (!M.isPainted(a)) continue;
+    const x1 = Math.max(0, xOf(a.start));
+    const x2 = Math.min(laneW, xOf(a.end));
+    if (x2 <= x1) continue;
+    const node = el('div', { class: `span${a.id === paint.selected ? ' selected' : ''}` });
+    node.style.left = `${x1}px`;
+    node.style.width = `${x2 - x1}px`;
+    nodes.push(node);
+  }
+  $('blur-spans').replaceChildren(...nodes);
+}
+
+function renderBlurPanel() {
+  const areas = blurAreas(); // (a selected area that was undone away comes back selected with redo)
+  const picture = S.ready && Boolean(S.video?.info.video);
+  $('panel-blur').hidden = Boolean(S.video) && !S.video.info.video; // sound only: nothing to blur
+  $('blur-count').textContent = areas.length ? String(areas.length) : '';
+  $('blur-help').hidden = areas.length > 0;
+  const t = now();
+  $('blur-list').replaceChildren(...areas.map((a, i) => {
+    const painted = M.isPainted(a);
+    const whole = M.coversWholeVideo(S.edit, a);
+    const paintBtn = el('button', { class: `row-btn paint${paint.on && paint.selected === a.id ? ' on' : ''}`, title: 'Paint this blur' }, icon('brush'));
+    paintBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      paint.selected = a.id;
+      if (!paint.on) setPainting(true);
+      else render();
+    });
+    const del = el('button', { class: 'row-btn remove', title: 'Delete this blur' }, icon('trash'));
+    del.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      commit((e) => M.removeBlur(e, a.id));
+    });
+    const showing = t >= a.start && t < a.end;
+    return el('li', {
+      class: `${a.id === paint.selected ? 'selected' : ''}${painted ? '' : ' empty'}${showing ? '' : ' off'}`,
+      dataset: { id: a.id },
+      title: showing ? '' : 'Not blurred at the playhead',
+      onclick: () => selectBlur(a.id),
+    },
+    el('span', { class: 'num' }, String(i + 1)),
+    el('div', {}, el('span', { class: 'range' }, whole ? 'Whole video' : `${shortTime(a.start)} – ${shortTime(a.end)}`),
+      el('span', { class: 'len' }, painted ? `${STRENGTH_NAMES[a.strength]} blur` : 'Nothing painted yet')),
+    paintBtn, del);
+  }));
+  const sel = selectedArea();
+  $('blur-detail').hidden = !sel;
+  if (sel) {
+    if (document.activeElement !== $('blur-from')) $('blur-from').value = formatTime(sel.start);
+    if (document.activeElement !== $('blur-to')) $('blur-to').value = formatTime(sel.end);
+  }
+  $('btn-blur-new').disabled = !picture;
+  for (const b of document.querySelectorAll('#blur-strength button, #paint-strength button')) {
+    const on = b.dataset.strength === (sel?.strength ?? paint.strength);
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+  for (const b of $('paint-tool').children) {
+    const on = b.dataset.tool === paint.tool;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+  $('brush-size').value = String(Math.round(paint.size * 200) / 2);
+  $('btn-paint-clear').disabled = !sel?.strokes.length;
+}
+
+/** Shows an area in the sidebar, and moves the playhead into its time if it is outside. */
+function selectBlur(id) {
+  const a = blurAreas().find((b) => b.id === id);
+  if (!a) return;
+  paint.selected = id;
+  const t = now();
+  if (t < a.start || t >= a.end) {
+    video.pause();
+    seek(a.start);
+    ensureVisible(a.start, a.start);
+  }
+  render();
+}
+
+/** Starts or stops painting. `fresh`: the first stroke starts a new blur. */
+function setPainting(on, { fresh = false } = {}) {
+  if (on && !(S.ready && S.video?.info.video)) return;
+  if (on) {
+    stopPreview();
+    video.pause();
+    if (fresh) paint.selected = null;
+    else if (!selectedArea()) paint.selected = blurAreas().at(-1)?.id ?? null;
+    if (fresh || !paint.on) paint.tool = 'brush';
+  }
+  paint.on = on;
+  paint.stroke = null;
+  document.body.classList.toggle('painting', on);
+  $('paint-bar').hidden = !on;
+  render();
+}
+
+/** A video was switched or closed: painting stops, nothing is selected. */
+function resetPaint() {
+  paint.on = false;
+  paint.stroke = null;
+  paint.selected = null;
+  document.body.classList.remove('painting');
+  $('paint-bar').hidden = true;
+}
+
+function setTool(tool) {
+  paint.tool = tool;
+  renderBlurPanel();
+  renderBrush();
+}
+
+function setBrushSize(size) {
+  paint.size = clamp(size, 0.01, 0.4);
+  settings.brushSize = Math.round(paint.size * 10000) / 10000;
+  saveSettings();
+  renderBlurPanel();
+  renderBrush();
+}
+
+function setStrength(strength) {
+  const sel = selectedArea();
+  if (sel) commit((e) => M.setBlurStrength(e, sel.id, strength));
+  else {
+    paint.strength = strength;
+    render();
+  }
+}
+
+const surface = $('paint-surface');
+const brush = $('brush');
+
+/** The brush outline under the pointer, at the brush's size. */
+function renderBrush() {
+  const p = paint.pointer;
+  brush.classList.toggle('show', Boolean(p && paint.on));
+  if (!p) return;
+  const d = paint.size * surface.clientWidth;
+  brush.style.width = `${d}px`;
+  brush.style.height = `${d}px`;
+  brush.style.transform = `translate(${p[0] * surface.clientWidth - d / 2}px, ${p[1] * surface.clientHeight - d / 2}px)`;
+  brush.classList.toggle('erase', (paint.stroke ? paint.stroke.erase : paint.tool === 'erase'));
+}
+
+function surfacePoint(e) {
+  const r = surface.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+}
+
+surface.addEventListener('pointerdown', (e) => {
+  if (!paint.on || e.button !== 0 || !S.ready) return;
+  e.preventDefault();
+  video.pause();
+  const area = selectedArea();
+  const erase = paint.tool === 'erase';
+  if (erase && !area?.strokes.length) {
+    toast('Nothing to rub out here yet. Paint with the brush first.');
+    return;
+  }
+  try {
+    surface.setPointerCapture(e.pointerId);
+  } catch { /* a synthetic pointer */ }
+  paint.pointer = surfacePoint(e);
+  paint.stroke = { pointerId: e.pointerId, areaId: area?.id ?? null, erase, size: paint.size, points: [paint.pointer] };
+  scheduleBlurRender();
+});
+surface.addEventListener('pointermove', (e) => {
+  paint.pointer = surfacePoint(e);
+  const s = paint.stroke;
+  if (s && e.pointerId === s.pointerId) {
+    const r = surface.getBoundingClientRect();
+    const coalesced = e.getCoalescedEvents?.() ?? [];
+    for (const ev of coalesced.length ? coalesced : [e]) {
+      const p = surfacePoint(ev);
+      const last = s.points[s.points.length - 1];
+      if (Math.hypot((p[0] - last[0]) * r.width, (p[1] - last[1]) * r.height) >= 1.5) s.points.push(p);
+    }
+    scheduleBlurRender();
+  }
+  renderBrush();
+});
+const endStroke = (e) => {
+  const s = paint.stroke;
+  if (!s || e.pointerId !== s.pointerId) return;
+  paint.stroke = null;
+  finishStroke(s);
+};
+surface.addEventListener('pointerup', endStroke);
+surface.addEventListener('pointercancel', endStroke);
+surface.addEventListener('pointerleave', () => {
+  if (paint.stroke) return;
+  paint.pointer = null;
+  renderBrush();
+});
+
+/** Keeps a finished stroke: one undo step, starting a new area if none is selected. */
+function finishStroke(s) {
+  const stroke = { erase: s.erase, size: s.size, points: s.points };
+  let id = s.areaId;
+  const changed = commit((e) => {
+    let next = e;
+    if (id == null || !M.blursOf(e).some((b) => b.id === id)) {
+      if (s.erase) return e;
+      id = M.newBlurId(e);
+      next = M.addBlur(e, { strength: paint.strength, aspect: pictureAspect() });
+    }
+    return M.addStroke(next, id, stroke);
+  });
+  if (!changed) {
+    renderBlurs();
+    return;
+  }
+  paint.selected = id;
+  render();
+  const a = selectedArea();
+  const t = now();
+  if (a && !s.erase && (t < a.start || t >= a.end)) {
+    toast(`This blur shows only from ${shortTime(a.start)} to ${shortTime(a.end)}. Change its time in the sidebar.`);
+  }
+}
+
+/** PNG masks of a video's blurred areas, for its export. Synchronous, so the export queues straight away, in order. */
+function blurMasks(desc, edit) {
+  if (!desc.info.video) return [];
+  const masks = [];
+  for (const a of M.paintedBlurs(edit)) {
+    const w = clamp(Math.round(desc.info.video.displayWidth || 1280), 64, 1920);
+    const h = Math.max(16, Math.round(w / (a.aspect || desc.info.video.displayWidth / desc.info.video.displayHeight || 16 / 9)));
+    const canvas = drawMask(a, w, h);
+    if (isBlank(canvas)) continue; // everything rubbed out
+    const png = atob(canvas.toDataURL('image/png').split(',')[1]);
+    const mask = new Uint8Array(png.length);
+    for (let i = 0; i < png.length; i++) mask[i] = png.charCodeAt(i);
+    masks.push({ mask, start: a.start, end: a.end, strength: a.strength });
+  }
+  return masks;
+}
+
+function commitBlurTime(input, which) {
+  const sel = selectedArea();
+  if (!sel) return;
+  const t = parseTime(input.value);
+  if (t === null || t < 0 || t > duration() + 0.0005) {
+    input.classList.remove('invalid');
+    void input.offsetWidth;
+    input.classList.add('invalid');
+    toast(t === null ? 'Type a time like 1:23.5 or 83.5' : `The video is ${formatTime(duration())} long.`);
+    input.value = formatTime(which === 'start' ? sel.start : sel.end);
+    return;
+  }
+  commit((e) => M.setBlurTimes(e, sel.id, { [which]: Math.min(t, duration()) }));
+  input.value = formatTime(selectedArea()[which]);
+}
+for (const [id, which] of [['blur-from', 'start'], ['blur-to', 'end']]) {
+  const input = $(id);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') input.blur();
+    if (e.key === 'Escape') {
+      input.value = formatTime(selectedArea()?.[which] ?? 0);
+      input.blur();
+    }
+  });
+  input.addEventListener('change', () => commitBlurTime(input, which));
+  input.addEventListener('focus', () => input.select());
+}
+$('btn-blur-from-here').addEventListener('click', () => {
+  const sel = selectedArea();
+  if (sel) commit((e) => M.setBlurTimes(e, sel.id, { start: frameStart(now()) }));
+});
+$('btn-blur-to-here').addEventListener('click', () => {
+  const sel = selectedArea();
+  if (sel) commit((e) => M.setBlurTimes(e, sel.id, { end: frameEnd(now()) }));
+});
+$('btn-blur-new').addEventListener('click', () => setPainting(true, { fresh: true }));
+$('btn-paint-done').addEventListener('click', () => setPainting(false));
+$('btn-paint-clear').addEventListener('click', () => {
+  const sel = selectedArea();
+  if (sel) commit((e) => M.clearStrokes(e, sel.id));
+});
+$('paint-tool').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-tool]');
+  if (b) setTool(b.dataset.tool);
+});
+for (const id of ['paint-strength', 'blur-strength']) {
+  $(id).addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-strength]');
+    if (b) setStrength(b.dataset.strength);
+  });
+}
+$('brush-size').addEventListener('input', () => setBrushSize(Number($('brush-size').value) / 100));
+new ResizeObserver(() => renderBlurs()).observe($('stage'));
 
 // ---------------------------------------------------------------- export panel
 
@@ -1186,12 +1655,14 @@ function exportChoice() {
 
 /**
  * The export choice for one video. TV recordings and DVD files can't be cut
- * losslessly without the sound drifting, so "Fast" becomes Precise for them.
+ * losslessly without the sound drifting, and blurring changes the picture,
+ * so "Fast" becomes Precise for those.
  */
-function modeFor(desc, choice) {
-  if (choice.mode !== 'fast' || canCutLosslessly(desc.info)) return choice;
+function modeFor(desc, choice, edit) {
+  if (choice.mode !== 'fast' || (canCutLosslessly(desc.info) && !hasBlurs(desc, edit))) return choice;
   return { ...choice, mode: 'precise' };
 }
+const hasBlurs = (desc, edit) => Boolean(desc.info.video) && M.paintedBlurs(edit).length > 0;
 
 function renderExportPanel() {
   const info = S.video?.info;
@@ -1201,11 +1672,14 @@ function renderExportPanel() {
     b.classList.toggle('active', on);
     b.setAttribute('aria-checked', String(on));
   }
-  const lossless = !S.video || canCutLosslessly(S.video.info);
+  const blurred = Boolean(S.video) && S.ready && hasBlurs(S.video, S.edit);
+  const lossless = !S.video || (canCutLosslessly(S.video.info) && !blurred);
   $('mode-help').textContent = fast
     ? lossless
       ? 'Copies the original video without re-encoding: very quick and no quality loss. Each cut moves to the nearest keyframe, so a part can start up to a few seconds earlier than you set.'
-      : 'This video is a TV or DVD recording, which can’t be cut losslessly without the sound drifting from the picture. It will be exported precisely (re-encoded) with the settings below.'
+      : blurred
+        ? 'Part of this video’s picture is blurred, which can’t be done by copying it. It will be exported precisely (re-encoded) with the settings below.'
+        : 'This video is a TV or DVD recording, which can’t be cut losslessly without the sound drifting from the picture. It will be exported precisely (re-encoded) with the settings below.'
     : 'Cuts exactly on the frames you chose. The video is re-encoded, which takes a little longer.';
   $('precise-options').hidden = fast && lossless;
   $('fast-options').hidden = !fast || !lossless;
@@ -1239,6 +1713,8 @@ function renderExportPanel() {
       : ranges.length === 1
         ? M.isUntouched(S.edit) ? 'The whole video' : 'One continuous part'
         : `${ranges.length} parts joined together`;
+  const nBlurs = S.ready && S.video?.info.video ? M.paintedBlurs(S.edit).length : 0;
+  if (nBlurs && ranges.length) $('out-parts').textContent += ` · ${nBlurs} blurred area${nBlurs > 1 ? 's' : ''}`;
   $('btn-export').disabled = !S.ready || !ranges.length;
   const queueNote = S.exporting ? 'An export is running: this one starts when it’s done.' : '';
   $('btn-export').title = queueNote;
@@ -1330,7 +1806,8 @@ async function doExport({ output: given } = {}) {
   video.pause();
   stopPreview();
   const item = active; // the video asked for, even if another is opened meanwhile
-  const choice = modeFor(S.video, exportChoice());
+  const edit = S.edit;
+  const choice = modeFor(S.video, exportChoice(), edit);
   const ext = choice.mode === 'fast' ? S.video.ext : FORMATS[choice.format].ext;
   const base = S.video.name.replace(/\.[^.]+$/, '');
   const output = given ?? (await vt.chooseOutput({ defaultName: `${base} (trimmed).${ext}`, ext, sourcePath: S.video.path }));
@@ -1339,7 +1816,8 @@ async function doExport({ output: given } = {}) {
     toast('A file with that name is already waiting to be exported. Choose another name.', 'error');
     return;
   }
-  queueExports([{ item, ranges, length: M.totalLength(ranges), choice, output }]);
+  const blurs = blurMasks(item.desc, edit);
+  queueExports([{ item, ranges, length: M.totalLength(ranges), choice, output, blurs }]);
 }
 
 /** The videos the big button exports: the ticked ones, or all of them when none is ticked. */
@@ -1363,7 +1841,7 @@ async function exportVideos({ folder: given, all = false } = {}) {
   const jobs = chosen.map((item) => {
     const edit = item.edit ?? M.createEdit(item.desc.info.duration); // never opened: the whole video
     const ranges = M.keptRanges(edit);
-    return { item, ranges, length: M.totalLength(ranges) };
+    return { item, ranges, length: M.totalLength(ranges), edit };
   });
   const todo = jobs.filter((j) => j.ranges.length);
   const skipped = jobs.length - todo.length;
@@ -1383,7 +1861,9 @@ async function exportVideos({ folder: given, all = false } = {}) {
   video.pause();
   stopPreview();
   const choice = exportChoice();
-  for (const job of todo) Object.assign(job, { choice: modeFor(job.item.desc, choice), folder });
+  for (const job of todo) {
+    Object.assign(job, { choice: modeFor(job.item.desc, choice, job.edit), folder, blurs: blurMasks(job.item.desc, job.edit) });
+  }
   queueExports(todo);
 }
 
@@ -1422,7 +1902,7 @@ async function processRun(r) {
         job.output = await vt.exportTarget(job.folder, exportName(job.item.desc.name, ext), reserved);
       }
       if (r.cancelled) break;
-      if (!job.removed) result = await vt.startExport({ id: job.item.desc.id, output: job.output, ranges: job.ranges, ...job.choice });
+      if (!job.removed) result = await vt.startExport({ id: job.item.desc.id, output: job.output, ranges: job.ranges, ...job.choice, blurs: job.blurs ?? [] });
     } catch (err) {
       result = { ok: false, error: err.message };
     }
@@ -1876,6 +2356,7 @@ on('btn-start-here', markIn);
 on('btn-end-here', markOut);
 on('btn-split', split);
 on('btn-remove', toggleRemoveCurrent);
+on('btn-blur', () => setPainting(!paint.on));
 on('btn-undo', undo);
 on('btn-redo', redo);
 on('btn-preview', togglePreview);
@@ -1925,6 +2406,10 @@ const SHORTCUTS = () => [
   ['Set end at playhead', ['O']],
   ['Split at playhead', ['S']],
   ['Remove / restore section', ['Delete']],
+  ['Blur part of the picture (paint)', ['D']],
+  ['While painting: brush size', ['[', ']']],
+  ['While painting: brush / eraser', ['E']],
+  ['Stop painting', ['Esc']],
   ['Undo', isMac() ? ['⌘', 'Z'] : ['Ctrl', 'Z']],
   ['Redo', isMac() ? ['⇧', '⌘', 'Z'] : ['Ctrl', 'Y']],
   ['Zoom timeline in / out', ['+', '−']],
@@ -1967,10 +2452,13 @@ document.addEventListener('keydown', (e) => {
     case 'ArrowDown': jumpEditPoint(1); break;
     case 'Home': seek(0); break;
     case 'End': seek(duration()); break;
-    case 'i':
-    case '[': markIn(); break;
-    case 'o':
-    case ']': markOut(); break;
+    case 'i': markIn(); break;
+    case '[': paint.on ? setBrushSize(paint.size / 1.25) : markIn(); break;
+    case 'o': markOut(); break;
+    case ']': paint.on ? setBrushSize(paint.size * 1.25) : markOut(); break;
+    case 'd': setPainting(!paint.on); break;
+    case 'e': if (!paint.on) return; setTool(paint.tool === 'erase' ? 'brush' : 'erase'); break;
+    case 'Enter': if (!paint.on) return; setPainting(false); break;
     case 's':
     case 'b': split(); break;
     case 'Delete':
@@ -1982,7 +2470,7 @@ document.addEventListener('keydown', (e) => {
     case '+': zoomBy(1 / 1.6); break;
     case '-':
     case '_': zoomBy(1.6); break;
-    case 'Escape': if (S.previewing) togglePreview(); break;
+    case 'Escape': if (paint.on) setPainting(false); else if (S.previewing) togglePreview(); break;
     case '?': showShortcuts(); break;
     default: return;
   }
@@ -2077,7 +2565,7 @@ render();
 vt.ready().then(({ files, opacity, hideFromCapture, selfTest }) => {
   showOpacity(clampOpacity(opacity));
   showCapture(hideFromCapture !== false);
-  if (selfTest) runSelfTest({ ...selfTest, files });
+  if (selfTest) runSelfTest({ ...selfTest, files }).catch((err) => vt.selfTestReport({ ok: false, error: String(err?.stack || err) }));
   else if (files?.length) addVideos(files);
 });
 
@@ -2090,7 +2578,8 @@ window.__vt = { S, M, items, addVideos, activate, removeItem, exportVideos, doEx
  * Adds every video in the test folder, trims each one (1 s off both ends;
  * every second video also loses its middle fifth), checks that switching
  * back keeps the cuts, removes one video, exports all of them, then exports
- * a ticked video while queueing more exports behind it.
+ * a ticked video while queueing more exports behind it. Last, paints a blur
+ * with the pointer and checks that the export blurs just that part.
  */
 async function runSelfTest({ out, files }) {
   selfTestMode = true;
@@ -2243,5 +2732,93 @@ async function runSelfTest({ out, files }) {
       && listAfter.length === 1 && listAfter[0] === p2.name
       && r2.jobs.length === 1 && r2.jobs[0].item === p2 && r2.jobs[0].result?.ok && !r2.cancelled,
     report.removedWhileExporting);
+
+  // Blur: paint across the middle of the picture with the pointer, then export.
+  // Fast mode can't blur, so it exports precisely; only the painted band is blurred.
+  hideModal();
+  activate(p2);
+  await until(() => S.ready && active === p2, 60000);
+  $('btn-blur').click();
+  const paintingOn = paint.on && !$('paint-bar').hidden && $('btn-blur').classList.contains('blur-on');
+  setBrushSize(0.15);
+  const box = surface.getBoundingClientRect();
+  const at = (x, y) => ({ clientX: box.left + x * box.width, clientY: box.top + y * box.height, pointerId: 7, button: 0, bubbles: true, pointerType: 'mouse', isPrimary: true });
+  surface.dispatchEvent(new PointerEvent('pointerdown', at(0.2, 0.5)));
+  for (let i = 1; i <= 12; i++) surface.dispatchEvent(new PointerEvent('pointermove', at(0.2 + i * 0.05, 0.5)));
+  await wait(100);
+  await vt.snapshot('blur-stroke');
+  surface.dispatchEvent(new PointerEvent('pointerup', at(0.8, 0.5)));
+  setStrength('strong');
+  const area = M.blursOf(S.edit)[0];
+  const layers = [...$('blur-areas').children];
+  const undoSteps = history.undo.length;
+  undo();
+  undo();
+  const undone = M.blursOf(S.edit).length === 0 && $('blur-areas').children.length === 0;
+  redo();
+  redo();
+  await vt.snapshot('blur-painting');
+  step('paint a blur with the pointer: one area, one undo step a stroke, shown over the picture',
+    paintingOn && area?.strokes.length === 1 && area.strokes[0].points.length === 13 && area.strength === 'strong'
+      && layers.length === 1 && !layers[0].hidden && /blur\(/.test(layers[0].style.backdropFilter) && /^url\(/.test(layers[0].style.maskImage)
+      && undone && M.blursOf(S.edit)[0] === area && $('blur-list').children.length === 1 && !$('blur-detail').hidden,
+    { paintingOn, strokes: area?.strokes.length, points: area?.strokes[0]?.points.length, strength: area?.strength, layers: layers.length,
+      shown: layers[0] && !layers[0].hidden, filter: layers[0]?.style.backdropFilter, mask: layers[0]?.style.maskImage.slice(0, 30), undoSteps, undone,
+      sameAfterRedo: M.blursOf(S.edit)[0] === area, listed: $('blur-list').children.length, detail: !$('blur-detail').hidden });
+  $('btn-paint-done').click();
+  await vt.snapshot('blur-done');
+
+  Object.assign(settings, { mode: 'fast' });
+  renderExportPanel();
+  const fastHelp = $('mode-help').textContent;
+  await doExport({ output: `${out}${sep}blurred.mp4` });
+  const br = run;
+  await br?.finished;
+  const bj = br?.jobs[0];
+  hideModal();
+  // How much sharp detail a part of a frame has: blurring takes it away.
+  const detail = async (url, [x0, y0, x1, y1]) => {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    const X = Math.round(x0 * c.width);
+    const Y = Math.round(y0 * c.height);
+    const w = Math.round((x1 - x0) * c.width);
+    const h = Math.round((y1 - y0) * c.height);
+    const d = ctx.getImageData(X, Y, w, h).data;
+    const lum = (i) => d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+    let sum = 0;
+    for (let y = 0; y < h - 1; y++) {
+      for (let x = 0; x < w - 1; x++) {
+        const i = (y * w + x) * 4;
+        sum += (lum(i) - lum(i + 4)) ** 2 + (lum(i) - lum(i + w * 4)) ** 2; // edge energy: blurring spreads it thin
+      }
+    }
+    return sum / ((w - 1) * (h - 1));
+  };
+  const band = [0.3, 0.42, 0.7, 0.58];
+  const above = [0.1, 0.05, 0.9, 0.25];
+  let blurCheck = { exported: Boolean(bj?.result?.ok) };
+  if (bj?.result?.ok) {
+    const outDesc = await vt.load(bj.result.output);
+    const srcTime = bj.ranges[0].start + 1; // the same frame: one second into the first kept part
+    const [srcPic, outPic] = await Promise.all([vt.thumb(p2.desc.id, srcTime, 240), vt.thumb(outDesc.id, 1, 240)]);
+    blurCheck = {
+      ...blurCheck,
+      band: Math.round((await detail(outPic, band)) / (await detail(srcPic, band)) * 100) / 100,
+      rest: Math.round((await detail(outPic, above)) / (await detail(srcPic, above)) * 100) / 100,
+    };
+    vt.closeVideo(outDesc.id);
+  }
+  report.blur = { fastHelp, mode: bj?.choice.mode, masks: bj?.blurs?.length, maskBytes: bj?.blurs?.[0]?.mask.length, ...blurCheck };
+  step('export with a blur: precise even in Fast mode; the painted band loses its detail, the rest keeps it',
+    /blurred/.test(fastHelp) && bj?.choice.mode === 'precise' && bj.blurs.length === 1 && blurCheck.exported
+      && blurCheck.band < 0.5 && blurCheck.rest > 0.75 && blurCheck.rest < 1.33,
+    report.blur);
   vt.selfTestReport(report);
 }
